@@ -237,12 +237,14 @@ class CommandLineTest < ActiveSupport::TestCase
     assert_match "UTF-8", error("post", "--book", "Studio", input: "{\"notes\":\"\xE9\"}")["error"]
   end
 
-  test "posting can be turned off" do
+  test "writing can be turned off" do
     with_copied_database do |database|
-      _, errors, status = run_executable("post", "--book", "Studio", database:, stdin_data: SUBMISSION.to_json, environment: { "HOLOCRON_READ_ONLY" => "1" })
+      { [ "post", "--book", "Studio" ] => SUBMISSION, [ "import", "--book", "Studio", "--account", "Checking" ] => BATCH }.each do |arguments, input|
+        _, errors, status = run_executable(*arguments, database:, stdin_data: input.to_json, environment: { "HOLOCRON_READ_ONLY" => "1" })
 
-      assert_equal 1, status.exitstatus
-      assert_match "HOLOCRON_READ_ONLY", JSON.parse(errors)["error"]
+        assert_equal 1, status.exitstatus
+        assert_match "HOLOCRON_READ_ONLY", JSON.parse(errors)["error"]
+      end
     end
   end
 
@@ -266,7 +268,110 @@ class CommandLineTest < ActiveSupport::TestCase
     end
   end
 
+  test "an import reads back from a fresh process, with metadata only on request" do
+    with_copied_database do |database|
+      imported = JSON.parse(run_executable("import", "--book", "Studio", "--account", "Credit card", database:, stdin_data: BATCH.to_json).first)
+      assert_equal [ 2, 0, "20.00", "4.50" ], imported.values_at("added", "already_stored", "money_in", "money_out")
+
+      query = [ "feed-entries", "--book", "Studio", "--account", "Credit card" ]
+      plain, detailed = [ query, [ *query, "--metadata" ] ].map { JSON.parse(run_executable(*it, database:).first) }
+      assert_equal [ "20.00", "4.50" ], plain["account"].values_at("money_in", "money_out")
+      assert_equal BATCH["feed_entries"].map { it.except("metadata") }, plain["feed_entries"].map { it.except("id", "account", "source", "import_id") }
+      assert_equal [ BATCH["feed_entries"].first["metadata"], nil ], detailed["feed_entries"].pluck("metadata")
+      assert_equal [ imported["import_id"] ], plain["feed_entries"].pluck("import_id").uniq
+    end
+  end
+
+  test "feed entries store the same sign as the posting for the same transaction" do
+    import BATCH, account: "Credit card"
+    post "2025-03-04", hosting: 4_50, credit_card: -4_50
+
+    assert_equal accounts(:credit_card).postings.last.amount_cents, accounts(:credit_card).feed_entries.find_by!(external_id: "TX-1").amount_cents
+  end
+
+  test "feed entries can be filtered, paged and never cross books" do
+    import BATCH
+
+    assert_equal [ "Payment" ], holocron("feed-entries", "--book", "Studio", "--search", "PAY")["feed_entries"].pluck("description")
+    assert_equal [ "Café" ], holocron("feed-entries", "--book", "Studio", "--to", "2025-03-04")["feed_entries"].pluck("description")
+    page = holocron("feed-entries", "--book", "Studio", "--account", "Checking", "--limit", "1")
+    assert_equal [ 1, 2, 1, "20.00" ], [ page["feed_entries"].size, *page.values_at("matching_entries", "next_offset"), page["account"]["money_in"] ]
+    assert_equal 0, holocron("feed-entries", "--book", "Rental")["matching_entries"]
+    assert_equal 0, holocron("feed-entries", "--book", "Rental", "--id", page["feed_entries"].sole["id"].to_s)["matching_entries"]
+    assert_equal [ [], [ "First Harbor card" ] ], holocron("books")["books"].pluck("sources")
+  end
+
+  test "an import that can't be saved lists every problem and how to resolve it" do
+    import BATCH
+    coffee, payment = BATCH["feed_entries"]
+    refused = error("import", "--book", "Studio", "--account", "Checking", input: { **BATCH, "feed_entries" => [ { **coffee, "money_out" => "5.00" }, { **payment, "description" => "Pmt" } ] })
+
+    assert_equal [ [ 0, "changed" ], [ 1, "similar" ] ], refused["problems"].map { it.values_at("index", "problem") }
+    assert_equal %w[ changed similar ], refused["help"].keys
+    assert_equal [ "5.00", "4.50" ], refused["problems"].first.then { [ it["submitted"]["money_out"], it["existing"].sole["money_out"] ] }
+
+    answer = { **payment, "description" => "Pmt", "distinct_from" => refused["problems"].last["existing"].pluck("id") }
+    assert_equal [ 1, 1 ], import({ **BATCH, "feed_entries" => [ coffee, answer ] }).values_at("added", "already_stored")
+  end
+
+  test "mistakes in a batch are all reported, and nothing is imported" do
+    good = BATCH["feed_entries"].last
+    mistakes = {
+      { **good, "money_in" => 20 } => "text with two decimals",
+      { **good, "money_in" => "-20.00" } => "Amounts are positive",
+      { **good, "money_out" => "20.00" } => "either money_in or money_out",
+      { **good, "date" => "2025-02-30" } => "YYYY-MM-DD",
+      good.except("date") => "Date must be a real date",
+      { **good, "amount" => "20.00" } => "Unknown field in a feed entry: amount",
+      { **good, "external_id" => 7 } => "External_id must be text",
+      { **good, "distinct_from" => "1" } => "list of entry ids",
+      "Payment" => "a JSON object"
+    }
+    assert_no_difference(-> { FeedEntry.count }) do
+      problems = error("import", "--book", "Studio", "--account", "Checking", input: { **BATCH, "feed_entries" => [ good, *mistakes.keys ] })["problems"]
+      assert_equal (1..mistakes.size).to_a, problems.pluck("index")
+      problems.zip(mistakes.values) { |problem, message| assert_match message, problem["message"] }
+
+      invalid = [ { **good, "description" => " " }, { **good, "metadata" => [ 1 ] } ]
+      problems = error("import", "--book", "Studio", "--account", "Checking", input: { **BATCH, "feed_entries" => invalid })["problems"]
+      assert_equal [ "Description can't be blank", "Metadata must be a JSON object" ], problems.pluck("message")
+    end
+  end
+
+  test "a batch needs a source, rows and an account that sources report on" do
+    assert_match "source can't be blank", error("import", "--book", "Studio", "--account", "Checking", input: BATCH.except("source"))["error"]
+    assert_match "at least one", error("import", "--book", "Studio", "--account", "Checking", input: { **BATCH, "feed_entries" => [] })["error"]
+    assert_match "Can't read the batch", error("import", "--book", "Studio", "--account", "Checking", input: "[")["error"]
+    assert_equal [ "Checking" ], error("import", "--book", "Rental", "--account", "Rent", input: BATCH)["accounts"]
+  end
+
+  test "an import waits for another to finish, then sees what it stored" do
+    with_copied_database do |database|
+      payment = { book_id: books(:studio).id, account_id: accounts(:checking).id, import_id: "1", date: "2025-03-05", description: "Payment",
+        amount_cents: 20_00, source: BATCH["source"], created_at: "2025-03-06" }
+      other, waiting = SQLite3::Database.new(database), nil
+      other.transaction(:immediate) do
+        waiting = Thread.new { run_executable("import", "--book", "Studio", "--account", "Checking", database:, stdin_data: BATCH.to_json) }
+        sleep 2 # Long enough for the import to start and reach the lock.
+        other.execute "INSERT INTO feed_entries (#{payment.keys.join(", ")}) VALUES (#{([ "?" ] * payment.size).join(", ")})", payment.values
+      end
+
+      output, errors, = waiting.value
+      assert_empty errors
+      assert_equal [ 1, 1 ], JSON.parse(output).values_at("added", "already_stored")
+    end
+  end
+
   private
+    BATCH = {
+      "source" => "First Harbor card", "feed_entries" => [
+        { "date" => "2025-03-04", "description" => "Café", "money_out" => "4.50", "external_id" => "TX-1", "metadata" => { "line" => "3/4,Café,4.50", "tags" => [ 1, nil ] } },
+        { "date" => "2025-03-05", "description" => "Payment", "money_in" => "20.00" }
+      ]
+    }
+
+    def import(batch, account: "Checking") = holocron("import", "--book", "Studio", "--account", account, input: batch)
+
     SUBMISSION = {
       "date" => "2025-03-04", "description" => "Café hosting", "notes" => "Same as last month", "source" => "First Harbor", "external_id" => "TX-1",
       "source_record" => " 2025-03-04,TX-1,\"ACH HOST CO\",-12.50", "recorded_by" => "Test agent",

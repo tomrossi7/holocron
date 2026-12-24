@@ -59,7 +59,21 @@ WHEN NEW.posted AND EXISTS (
     AND COALESCE(source, '') = COALESCE(NEW.source, '') AND external_id = NEW.external_id
 )
 BEGIN SELECT RAISE(ABORT, 'a source''s id is recorded only once'); END;
+CREATE TABLE "feed_entries" ("id" integer PRIMARY KEY AUTOINCREMENT NOT NULL, "book_id" integer NOT NULL, "account_id" integer NOT NULL, "import_id" varchar NOT NULL, "date" date NOT NULL, "description" varchar NOT NULL, "amount_cents" bigint NOT NULL, "source" varchar NOT NULL, "external_id" varchar, "metadata" json, "created_at" datetime(6) NOT NULL, CONSTRAINT "fk_rails_4039ed7d79"
+FOREIGN KEY ("book_id")
+  REFERENCES "books" ("id")
+, CONSTRAINT "fk_rails_8b1d0b5a06"
+FOREIGN KEY ("account_id", "book_id")
+  REFERENCES "accounts" ("id", "book_id")
+, CONSTRAINT feed_amount_cents_is_a_nonzero_integer CHECK (typeof(amount_cents) = 'integer' AND amount_cents <> 0));
+CREATE INDEX "index_feed_entries_on_book_id" ON "feed_entries" ("book_id") /*application='Holocron'*/;
+CREATE INDEX "index_feed_entries_on_import_id" ON "feed_entries" ("import_id") /*application='Holocron'*/;
+CREATE INDEX "index_feed_entries_on_account_id_and_date" ON "feed_entries" ("account_id", "date") /*application='Holocron'*/;
+CREATE UNIQUE INDEX "index_feed_entries_on_account_id_and_source_and_external_id" ON "feed_entries" ("account_id", "source", "external_id") /*application='Holocron'*/;
+CREATE TRIGGER feed_entries_never_change BEFORE UPDATE ON feed_entries
+BEGIN SELECT RAISE(ABORT, 'feed entries never change'); END;
 INSERT INTO "schema_migrations" (version) VALUES
+('20261224200000'),
 ('20261224180000'),
 ('20261224130001'),
 ('20261224130000');

@@ -1,6 +1,6 @@
 require "optparse"
 
-# The interface behind bin/holocron, designed for AI agents. Only post can change anything.
+# The interface behind bin/holocron, designed for AI agents. Only post and import can change anything.
 class CommandLine
   # Also decides which options each command accepts. Those outside brackets are required.
   USAGE = {
@@ -9,16 +9,19 @@ class CommandLine
     "entries" => "--book BOOK [--from DATE] [--to DATE] [--account ACCOUNT] [--search TEXT] [--id ID] [--limit N] [--offset N]",
     "income-statement" => "--book BOOK --from DATE --to DATE",
     "balance-sheet" => "--book BOOK [--as-of DATE]",
-    "post" => "--book BOOK < entry.json"
+    "post" => "--book BOOK < entry.json",
+    "feed-entries" => "--book BOOK [--from DATE] [--to DATE] [--account ACCOUNT] [--search TEXT] [--id ID] [--metadata] [--limit N] [--offset N]",
+    "import" => "--book BOOK --account ACCOUNT < feed.json"
   }
 
   HELP = <<~TEXT
-    Holocron: double-entry accounting books. Output is JSON. Only post changes anything.
+    Holocron: double-entry accounting books. Output is JSON. Only post and import
+    change anything.
 
     #{USAGE.map { |command, options| "  bin/holocron #{command} #{options}".rstrip }.join("\n")}
 
-    books             Every book, the dates its entries cover and the sources they came
-                      from. Start here.
+    books             Every book, the dates its journal entries cover, and the sources of its
+                      journal and feed entries. Start here.
     accounts          Every account, with balances for assets, liabilities and equity.
                       Revenue and expense accounts show no balance, because it would add
                       up every year since the book began. Use income-statement to get
@@ -33,10 +36,17 @@ class CommandLine
                       Both statements leave out accounts whose amount is zero.
     post              Record one journal entry, read as JSON from standard input. Entries are
                       permanent. See below.
+    feed-entries      What banks and other sources reported, oldest first, whether or not
+                      it's in the books. These never count in balances or statements. With
+                      --account, also gives total money in and out over every match. Add
+                      --metadata to include each one's metadata.
+    import            Add a batch of feed entries to one asset or liability account, read as
+                      JSON from standard input. Send the whole file, even if some of it is
+                      already stored. See below.
 
     BOOK and ACCOUNT are an exact name or an id. Dates are YYYY-MM-DD and inclusive.
     --as-of defaults to today, and --limit to 50. The fiscal year is the calendar year.
-    Every answer gives the book's last_entry: nothing after that date is recorded yet.
+    Every answer gives the book's last_entry: no journal entry has a later date.
     --search looks in descriptions and notes, not account names. It ignores case, except
     in accented letters.
     Amounts are exact decimal strings, positive on an account's normal side: a loan owed
@@ -79,9 +89,54 @@ class CommandLine
     To correct an entry, post another that moves the amount to the right account. Leave out
     external_id, and name the entry you're correcting in notes. Date it like the original,
     unless reports for that period are already final.
+
+    Importing feed entries:
+
+      echo '{ "source": "First Bank checking 1234", "feed_entries": [
+        { "date": "2025-03-04", "description": "ACH DEBIT ACME PROPERTIES",
+          "money_out": "1250.00", "external_id": "TX-88213",
+          "metadata": { "line": "2025-03-04,TX-88213,ACH DEBIT ACME PROPERTIES,-1250.00" } },
+        { "date": "2025-03-05", "description": "DEPOSIT", "money_in": "300.00" } ] }' |
+        bin/holocron import --book "Example Co" --account "Checking"
+
+    source         As for post. One batch is one source and one account.
+    date           The date the source posted the transaction. Leave out pending ones,
+                   because they can still change.
+    description    Copied exactly. Rewording it makes a repeat look like something new.
+    money_in       Deposits, refunds and interest earned. On a card or loan: payments to it,
+                   refunds and credits.
+    money_out      Withdrawals, purchases, fees and interest charged. On a card or loan:
+                   whatever adds to what's owed. Sources disagree about plus and minus, so go
+                   by what happened, not the sign.
+    external_id    The source's own id for the transaction. Leave it out if it has none, and
+                   never make one up.
+    metadata       Optional. A JSON object with anything else the source gave, such as the
+                   original line. Send numbers that must stay exact as text.
+
+    Import a file whole, or at least whole days. What's already stored is recognized and not
+    added twice, and you find out if any of it changed. Two identical transactions on one day are both
+    kept if they arrive together. Metadata isn't compared.
+    Check that the money_in and money_out in the answer match the file.
+    If anything is wrong or doubtful, nothing is added, and problems lists each row by its
+    index, counting from 0, with what to do about it. If you don't know whether an import
+    succeeded, send it again.
+    Feed entries can't be changed or removed here. If you imported something by mistake, give
+    its import_id to the person who runs these books.
   TEXT
 
   TEXT_FIELDS = %w[ date description source external_id source_record recorded_by notes ]
+  FEED_TEXT_FIELDS = %w[ date description external_id ]
+
+  PROBLEM_HELP = {
+    invalid: "Correct the row.",
+    repeated_id: "An earlier row in this batch has the same external_id. Send each transaction once.",
+    changed: "This source's id is already stored with a different date, amount or description. If your row isn't exactly what the source says, " \
+      "correct it. If the source itself changed, leave the row out and report the change, because what's stored can't be changed.",
+    identical: "Without an id, this row is exactly like a stored entry it names in distinct_from. Identical transactions are told apart by counting them: " \
+      "take those ids out of distinct_from, and send every one from that day in the same batch.",
+    similar: "Stored entries have the same date and amount, but a different description, source or id. If the row is one of those transactions, " \
+      "leave it out. If it's another transaction, add distinct_from to the row: a list of the ids under existing."
+  }
 
   class Error < StandardError
     attr_reader :details
@@ -93,7 +148,7 @@ class CommandLine
   end
 
   # Set HOLOCRON_READ_ONLY to give an agent only the commands that read.
-  def self.writes?(arguments) = arguments.first == "post" && ENV["HOLOCRON_READ_ONLY"].blank?
+  def self.writes?(arguments) = arguments.first.in?(%w[ post import ]) && ENV["HOLOCRON_READ_ONLY"].blank?
 
   def initialize(input: $stdin, output: $stdout, errors: $stderr)
     @input, @output, @errors = input, output, errors
@@ -136,6 +191,8 @@ class CommandLine
       when "income-statement" then income_statement
       when "balance-sheet" then balance_sheet
       when "post" then post
+      when "feed-entries" then feed_entries
+      when "import" then import
       end
     end
 
@@ -164,6 +221,7 @@ class CommandLine
         parser.on("--book BOOK")
         parser.on("--account ACCOUNT")
         parser.on("--search TEXT")
+        parser.on("--metadata")
         parser.on("--id ID", /\A\d+\z/, &:to_i)
         parser.on("--as-of DATE") { date(it) }
         parser.on("--from DATE") { date(it) }
@@ -183,7 +241,7 @@ class CommandLine
       { books: Book.order(:name).map { |book|
         entries = book.journal_entries.posted
         { **reference(book), entries: entries.count, first_entry: entries.minimum(:date), last_entry: entries.maximum(:date),
-          sources: entries.distinct.order(:source).pluck(:source).compact }
+          sources: [ entries, book.feed_entries ].flat_map { it.distinct.pluck(:source) }.compact.uniq.sort }
       } }
     end
 
@@ -211,14 +269,18 @@ class CommandLine
           net_activity: money(account.on_normal_side(postings.sum(:amount_cents))) } }
       end
 
-      matching = entries.count
-      limit, offset = @options.fetch(:limit, 50), @options.fetch(:offset, 0)
-      page = entries.order(:date, :id).limit(limit).offset(offset).preload(postings: :account)
-
-      respond from: @options[:from], to: @options[:to], **totals.to_h,
-        matching_entries: matching, next_offset: (offset + limit if offset + limit < matching),
-        entries: page.map { entry(it) }
+      respond from: @options[:from], to: @options[:to], **totals.to_h, **matching(entries),
+        entries: page(entries).preload(postings: :account).map { entry(it) }
     end
+
+    def matching(entries)
+      count, next_offset = entries.count, offset + limit
+      { matching_entries: count, next_offset: (next_offset if next_offset < count) }
+    end
+
+    def page(entries) = entries.order(:date, :id).limit(limit).offset(offset)
+    def limit = @options.fetch(:limit, 50)
+    def offset = @options.fetch(:offset, 0)
 
     def entry(entry)
       { id: entry.id, date: entry.date, description: entry.description, notes: entry.notes,
@@ -252,7 +314,7 @@ class CommandLine
     end
 
     def post
-      raise Error.new("post is turned off here, because HOLOCRON_READ_ONLY is set") unless self.class.writes?([ "post" ])
+      ensure_writable "post"
 
       entry = book.journal_entries.new(submission)
       return respond(posted: entry(entry)) if entry.save(context: :recording)
@@ -260,32 +322,50 @@ class CommandLine
       raise Error.new("Nothing was posted. #{entry.errors.full_messages.to_sentence}.", **conflicts(entry))
     end
 
-    def submission
-      input = @input.read
-      raise Error.new("Can't read the entry: it isn't valid UTF-8 text") unless input.valid_encoding?
+    def ensure_writable(command)
+      raise Error.new("#{command} is turned off here, because HOLOCRON_READ_ONLY is set") unless self.class.writes?([ command ])
+    end
 
-      fields = object(JSON.parse(input), "the entry", TEXT_FIELDS + %w[ postings distinct_from ])
+    def read_json(name)
+      input = @input.read
+      raise Error.new("Can't read #{name}: it isn't valid UTF-8 text") unless input.valid_encoding?
+
+      JSON.parse(input)
+    rescue JSON::ParserError => error
+      raise Error.new("Can't read #{name}: #{error.message}")
+    end
+
+    def submission
+      fields = object(read_json("the entry"), "the entry", TEXT_FIELDS + %w[ postings distinct_from ])
       fields["source_record"] = fields["source_record"].to_json if fields["source_record"].is_a?(Hash) || fields["source_record"].is_a?(Array)
       TEXT_FIELDS.each { text(it, fields[it]) }
       raise Error.new("postings must be a list") unless fields["postings"].is_a?(Array)
-      distinct_from = fields["distinct_from"] || []
-      raise Error.new("distinct_from must be a list of entry ids") unless distinct_from.is_a?(Array) && distinct_from.all?(Integer)
 
-      { **fields.except("postings"), "date" => date(fields["date"].to_s), "distinct_from" => distinct_from,
+      { **fields.except("postings"), "date" => date(fields["date"].to_s), "distinct_from" => ids(fields["distinct_from"]),
         "postings_attributes" => fields["postings"].map { posting_attributes(it) } }
-    rescue JSON::ParserError, OptionParser::InvalidArgument => error
+    rescue OptionParser::InvalidArgument => error
       raise Error.new("Can't read the entry: #{error.message}")
+    end
+
+    def ids(value)
+      return Array(value) if value.nil? || (value.is_a?(Array) && value.all?(Integer))
+
+      raise Error.new("distinct_from must be a list of entry ids")
     end
 
     def posting_attributes(fields)
       object(fields, "a posting", %w[ account debit credit description ])
       raise Error.new("Each posting needs either a debit or a credit", posting: fields) unless fields.key?("debit") ^ fields.key?("credit")
 
-      cents = (fields["debit"] || fields["credit"]).then { it[/\A\d{1,13}\.\d\d\z/]&.delete(".")&.to_i if it.is_a?(String) }
-      raise Error.new("Amounts are positive text with two decimals, such as \"1250.00\"", posting: fields) unless cents&.positive?
-
       { account: find(book.accounts, text("account", fields["account"].to_s)), description: text("a posting's description", fields["description"]),
-        amount_cents: fields.key?("debit") ? cents : -cents }
+        amount_cents: fields.key?("debit") ? cents(fields["debit"], posting: fields) : -cents(fields["credit"], posting: fields) }
+    end
+
+    def cents(amount, **details)
+      cents = amount[/\A\d{1,13}\.\d\d\z/]&.delete(".")&.to_i if amount.is_a?(String)
+      raise Error.new("Amounts are positive text with two decimals, such as \"1250.00\"", **details) unless cents&.positive?
+
+      cents
     end
 
     def text(name, value)
@@ -313,6 +393,84 @@ class CommandLine
         {}
       end
     end
+
+    def feed_entries
+      entries = book.feed_entries
+      entries = entries.where(id: @options[:id]) if @options[:id]
+      entries = entries.where(date: @options[:from]..@options[:to]) if @options[:from] || @options[:to]
+      entries = entries.search(@options[:search]) if @options[:search]
+
+      if @options[:account]
+        account = find(book.accounts, @options[:account])
+        entries = entries.where(account:)
+        totals = { account: { **reference(account), kind: account.kind, **money_in_and_out(entries.money_in.sum(:amount_cents), entries.money_out.sum(:amount_cents)) } }
+      end
+
+      respond from: @options[:from], to: @options[:to], **totals.to_h, **matching(entries),
+        feed_entries: page(entries).preload(:account).map { feed_entry(it, metadata: @options[:metadata]) }
+    end
+
+    def feed_entry(entry, metadata: false)
+      { id: entry.id, account: entry.account.name, date: entry.date, description: entry.description,
+        (entry.amount_cents.positive? ? :money_in : :money_out) => money(entry.amount_cents.abs),
+        source: entry.source, external_id: entry.external_id, import_id: entry.import_id, metadata: (entry.metadata if metadata) }.compact
+    end
+
+    def import
+      ensure_writable "import"
+
+      account = find(book.accounts, @options[:account])
+      unusable = FeedEntry.new(account:).tap(&:validate).errors.full_messages_for(:account).first
+      raise Error.new(unusable, accounts: book.accounts.where(kind: %w[ asset liability ]).order(:name).pluck(:name)) if unusable
+
+      fields = object(read_json("the batch"), "the batch", %w[ source feed_entries ])
+      source, rows = text("source", fields["source"]), fields["feed_entries"]
+      raise Error.new("source can't be blank") if source.blank?
+      raise Error.new("feed_entries must be a list with at least one entry") unless rows.is_a?(Array) && rows.any?
+
+      import = FeedImport.new(account, source:, entries: feed_attributes(rows))
+      refuse_import(rows, import.problems) unless import.save
+
+      respond account: reference(account), source: import.source, import_id: (import.id if import.added.any?),
+        added: import.added.size, already_stored: import.entries.size - import.added.size,
+        **money_in_and_out(*import.entries.map(&:amount_cents).partition(&:positive?).map(&:sum))
+    end
+
+    # Reads every row before refusing any, so an agent can correct them all at once.
+    def feed_attributes(rows)
+      problems = []
+      attributes = rows.each_with_index.map do |row, index|
+        feed_entry_attributes(row)
+      rescue Error => error
+        problems << FeedImport::Problem.new(index:, kind: :invalid, message: error.message)
+      end
+      refuse_import(rows, problems) if problems.any?
+
+      attributes
+    end
+
+    def feed_entry_attributes(fields)
+      object(fields, "a feed entry", FEED_TEXT_FIELDS + %w[ money_in money_out metadata distinct_from ])
+      FEED_TEXT_FIELDS.each { text(it, fields[it]) }
+      raise Error.new("Each feed entry needs either money_in or money_out") unless fields.key?("money_in") ^ fields.key?("money_out")
+
+      { **fields.except("money_in", "money_out"), "date" => date(fields["date"].to_s), "distinct_from" => ids(fields["distinct_from"]),
+        "amount_cents" => fields.key?("money_in") ? cents(fields["money_in"]) : -cents(fields["money_out"]) }.symbolize_keys
+    rescue OptionParser::InvalidArgument
+      raise Error.new("Date must be a real date as YYYY-MM-DD")
+    end
+
+    def refuse_import(rows, problems)
+      raise Error.new("Nothing was imported. #{problems.size} of #{rows.size} feed entries need attention.",
+        help: PROBLEM_HELP.slice(*problems.map(&:kind)),
+        problems: problems.sort_by(&:index).map { |problem|
+          row = rows[problem.index]
+          { index: problem.index, problem: problem.kind, message: problem.message,
+            submitted: row.is_a?(Hash) ? row.except("metadata") : row, existing: problem.existing.map { feed_entry(it) }.presence }.compact
+        })
+    end
+
+    def money_in_and_out(money_in, money_out) = { money_in: money(money_in), money_out: money(-money_out) }
 
     def respond(**response)
       { book: { **reference(book), last_entry: book.journal_entries.posted.maximum(:date) }, currency: "USD", **response }

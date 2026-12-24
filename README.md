@@ -2,7 +2,7 @@
 
 An open-source, agent-native bookkeeping application. **Your books. Your data. Your agent.**
 
-So far it has a double-entry ledger and a command line that lets an AI agent explore it and record entries.
+So far it has a double-entry ledger, a place to keep what banks and other sources report, and a command line that lets an AI agent use both.
 
 ## Setup
 
@@ -24,9 +24,11 @@ bin/holocron entries --book "My books" --account Hosting --from 2026-01-01 --to 
 bin/holocron income-statement --book "My books" --from 2026-01-01 --to 2026-12-31
 bin/holocron balance-sheet --book "My books" --as-of 2026-12-31
 bin/holocron post --book "My books" < entry.json
+bin/holocron feed-entries --book "My books" --account Checking --from 2026-01-01
+bin/holocron import --book "My books" --account Checking < feed.json
 ```
 
-Only `post` can change your books. To let an agent read and nothing else, set `HOLOCRON_READ_ONLY=1` where the agent can't unset it, or allow it only the other commands.
+Only `post` can change your books, and only `import` can add feed entries. To let an agent read and nothing else, set `HOLOCRON_READ_ONLY=1` where the agent can't unset it, or allow it only the other commands.
 
 The reading commands open the database read-only. That needs a database in SQLite's WAL mode, which Rails sets the first time it opens one. For a backup in another mode, run `bin/rails runner Book.count` on it once first. That covers `bin/holocron` only. An agent that can run other programs could still open the database another way, so limit it to `bin/holocron`.
 
@@ -41,6 +43,23 @@ Each entry an agent posts keeps the `source` of the information, the source's ow
 - **A likely duplicate is questioned.** `post` stops when an account already has the same amount on the same date, or within five days if it came from a different source. The agent can say they're different transactions by naming each existing entry in `distinct_from`. This is a prompt to check, not a rule of the ledger, and entries added from the Rails console skip it.
 
 None of this catches a payment recorded with a different amount, or one that the same source later gives a different date and id. Comparing the account with a bank statement does.
+
+### Feed entries
+
+A feed entry is what an outside source, such as a bank, reported about an asset or liability account. It's kept whether or not the transaction is in your books, and it never affects balances or statements. The agent reads the source's file or API and turns it into JSON for `import`. `bin/holocron --help` describes the format.
+
+- **`money_in` and `money_out`** say which way the money moved, because sources disagree about plus and minus. A card purchase is money out, and a payment to the card is money in. They're stored with the same sign as the posting for the same transaction.
+- **`metadata`** holds anything else the source gave, as a JSON object. `feed-entries` leaves it out unless you add `--metadata`.
+- **Importing something twice is safe.** An id counts once per account and source. Without ids, `import` counts identical transactions, so two equal purchases on one day are both kept, and an overlapping file adds only what's new.
+- **A doubtful batch is refused whole.** That happens when a stored id comes back with a different date, amount or description, or when a transaction has the same date and amount as a stored one but a different description, source or id. The answer lists each one with what's stored, so the agent can leave it out or say it's different.
+
+Without ids, whole days need to arrive together. If two identical purchases from one day come in separate batches, the second looks like a repeat. Importing both in one batch adds the missing one. The same transaction from two sources that date it differently is stored twice.
+
+Feed entries can't be changed, and agents can't remove them. To undo a mistaken import, use its `import_id`, which `feed-entries` shows. This removes only what that import added:
+
+```sh
+bin/rails runner 'puts FeedEntry.where(import_id: "IMPORT_ID").delete_all'
+```
 
 Whatever an agent reads goes to the company that runs its model, unless the model runs on your own computer.
 
@@ -82,11 +101,11 @@ Holocron assumes US dollars and a calendar fiscal year. It records what you post
 
 SQLite is Holocron's supported database, so your books are one file that you own. The models and the `CreateLedger` migration use portable Rails features. These parts depend on SQLite:
 
-- The `ProtectPostedEntries` and `AddProvenanceToJournalEntries` migrations, which create the triggers. No portable constraint can compare postings with each other or refuse a change, so another database needs its own version that enforces the same rules.
+- The `ProtectPostedEntries`, `AddProvenanceToJournalEntries` and `CreateFeedEntries` migrations, which create the triggers. No portable constraint can compare postings with each other or refuse a change, so another database needs its own version that enforces the same rules.
 - `db/structure.sql`, which Rails generates for one database. It replaces `schema.rb`, which can't record triggers.
-- Recording one entry at a time. `post` looks for similar entries and then saves. SQLite lets one connection write at a time, and Rails takes that lock before the check, so two agents can't both record the same transaction. A database that allows several writers would need to lock the book first.
+- Recording one entry at a time. `post` looks for similar entries and then saves. SQLite lets one connection write at a time, and Rails takes that lock before the check, so two agents can't both record the same transaction. `import` works the same way. A database that allows several writers would need to lock the book first.
 
-**When changing `accounts`, `journal_entries` or `postings`:** for some changes, such as `change_column`, Rails rebuilds the SQLite table and silently drops its triggers. Recreate them in the same migration. The tests fail if any go missing.
+**When changing `accounts`, `journal_entries`, `postings` or `feed_entries`:** for some changes, such as `change_column`, Rails rebuilds the SQLite table and silently drops its triggers. Recreate them in the same migration. The tests fail if any go missing.
 
 The triggers can't stop someone who edits the database's structure or removes the triggers. SQLite also checks foreign keys only when a connection turns them on. Rails does; other tools may not.
 

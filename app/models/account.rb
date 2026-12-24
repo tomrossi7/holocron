@@ -1,6 +1,7 @@
 class Account < ApplicationRecord
   belongs_to :book
   has_many :postings
+  has_many :feed_entries
 
   enum :kind, %w[ asset liability equity revenue expense ].index_by(&:itself), validate: true
   attr_readonly :kind
