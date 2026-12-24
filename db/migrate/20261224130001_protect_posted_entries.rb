@@ -57,7 +57,7 @@ class ProtectPostedEntries < ActiveRecord::Migration[8.1]
   def up
     # SQLite would otherwise store a fraction of a cent in an integer column, or 2 in a boolean.
     add_check_constraint :postings, "typeof(amount_cents) = 'integer'", name: "amount_cents_is_an_integer"
-    add_check_constraint :journal_entries, "posted IN (0, 1)", name: "posted_is_a_boolean"
+    add_check_constraint :journal_entries, "typeof(posted) = 'integer' AND posted IN (0, 1)", name: "posted_is_a_boolean"
 
     TRIGGERS.each { |name, body| execute "CREATE TRIGGER #{name} #{body}" }
   end

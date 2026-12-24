@@ -34,6 +34,12 @@ class JournalEntryTest < ActiveSupport::TestCase
     end
   end
 
+  test "the database refuses to post an entry without postings" do
+    draft_id = JournalEntry.insert!({ book_id: books(:studio).id, date: "2024-01-01", description: "Empty" }, returning: :id).first["id"]
+
+    assert_database_refuses("posted entries must balance") { JournalEntry.where(id: draft_id).update_all(posted: true) }
+  end
+
   test "postings inserted in bulk count only once the database accepts the entry" do
     book_id = books(:studio).id
     journal_entry_id = JournalEntry.insert!({ book_id:, date: "2024-01-01", description: "Bulk" }, returning: :id).first["id"]
@@ -83,7 +89,9 @@ class JournalEntryTest < ActiveSupport::TestCase
       { book_id: books(:studio).id, journal_entry_id: draft_id, account_id: accounts(name).id, amount_cents: }
     })
 
-    assert_database_refuses("CHECK constraint failed") { JournalEntry.connection.execute "UPDATE journal_entries SET posted = 2" }
+    [ "2", "-0.0" ].each do |value|
+      assert_database_refuses("CHECK constraint failed") { JournalEntry.connection.execute "UPDATE journal_entries SET posted = #{value}" }
+    end
   end
 
   test "the database refuses a fraction of a cent" do

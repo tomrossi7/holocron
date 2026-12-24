@@ -7,6 +7,7 @@ class AccountTest < ActiveSupport::TestCase
     assert_raises(ActiveRecord::ReadonlyAttributeError) { hosting.update!(kind: :asset) }
     [
       "UPDATE accounts SET kind = 'asset' WHERE id = #{hosting.id}",
+      "UPDATE OR REPLACE accounts SET id = #{hosting.id} WHERE id = #{accounts(:savings).id}",
       "REPLACE INTO accounts (id, book_id, name, kind, created_at, updated_at) VALUES (#{hosting.id}, #{hosting.book_id}, 'Hosting', 'asset', '2024-01-01', '2024-01-01')"
     ].each do |change|
       assert_raises(ActiveRecord::StatementInvalid) { Account.transaction(requires_new: true) { Account.connection.execute change } }

@@ -25,7 +25,7 @@ CREATE INDEX "index_postings_on_account_id" ON "postings" ("account_id") /*appli
 CREATE TABLE "journal_entries" ("id" integer PRIMARY KEY AUTOINCREMENT NOT NULL, "book_id" integer NOT NULL, "date" date NOT NULL, "description" varchar NOT NULL, "notes" text, "external_id" varchar, "posted" boolean DEFAULT FALSE NOT NULL, "created_at" datetime(6) NOT NULL, CONSTRAINT "fk_rails_42c38ff434"
 FOREIGN KEY ("book_id")
   REFERENCES "books" ("id")
-, CONSTRAINT posted_is_a_boolean CHECK (posted IN (0, 1)));
+, CONSTRAINT posted_is_a_boolean CHECK (typeof(posted) = 'integer' AND posted IN (0, 1)));
 CREATE INDEX "index_journal_entries_on_book_id" ON "journal_entries" ("book_id") /*application='Holocron'*/;
 CREATE INDEX "index_journal_entries_on_book_id_and_date" ON "journal_entries" ("book_id", "date") /*application='Holocron'*/;
 CREATE UNIQUE INDEX "index_journal_entries_on_book_id_and_external_id" ON "journal_entries" ("book_id", "external_id") /*application='Holocron'*/;
