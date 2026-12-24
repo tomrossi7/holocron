@@ -2,7 +2,7 @@
 
 An open-source, agent-native bookkeeping application. **Your books. Your data. Your agent.**
 
-So far it has a double-entry ledger, a place to keep what banks and other sources report, and a command line that lets an AI agent use both.
+So far it has a double-entry ledger, a place to keep what banks and other sources report, and a command line that lets an AI agent use both and match one to the other.
 
 ## Setup
 
@@ -26,9 +26,11 @@ bin/holocron balance-sheet --book "My books" --as-of 2026-12-31
 bin/holocron post --book "My books" < entry.json
 bin/holocron feed-entries --book "My books" --account Checking --from 2026-01-01
 bin/holocron import --book "My books" --account Checking < feed.json
+bin/holocron match --book "My books" --feed-entry 12 --posting 345
+bin/holocron unmatch --book "My books" --feed-entry 12 --posting 345
 ```
 
-Only `post` can change your books, and only `import` can add feed entries. To let an agent read and nothing else, set `HOLOCRON_READ_ONLY=1` where the agent can't unset it, or allow it only the other commands.
+Only `post` can change your books. `import` adds feed entries, and `match` and `unmatch` connect them to postings. To let an agent read and nothing else, set `HOLOCRON_READ_ONLY=1` where the agent can't unset it, or allow it only the other commands.
 
 The reading commands open the database read-only. That needs a database in SQLite's WAL mode, which Rails sets the first time it opens one. For a backup in another mode, run `bin/rails runner Book.count` on it once first. That covers `bin/holocron` only. An agent that can run other programs could still open the database another way, so limit it to `bin/holocron`.
 
@@ -55,11 +57,21 @@ A feed entry is what an outside source, such as a bank, reported about an asset 
 
 Without ids, whole days need to arrive together. If two identical purchases from one day come in separate batches, the second looks like a repeat. Importing both in one batch adds the missing one. The same transaction from two sources that date it differently is stored twice.
 
-Feed entries can't be changed, and agents can't remove them. To undo a mistaken import, use its `import_id`, which `feed-entries` shows. This removes only what that import added:
+What a feed entry reports can't be changed, and agents can't remove one. To undo a mistaken import, use its `import_id`, which `feed-entries` shows. This removes only what that import added. Any matches go with it, and the postings stay and become unmatched:
 
 ```sh
 bin/rails runner 'puts FeedEntry.where(import_id: "IMPORT_ID").delete_all'
 ```
+
+### Matching
+
+A match says that a feed entry and a posting are the same activity: what the bank reported, and how the books recorded it. The agent decides. Holocron doesn't suggest matches, but it refuses any where the account or the amount differs, the journal entry isn't posted, or either side is already matched. The dates can differ. Matching never changes a balance, a statement, a posting or what the source reported.
+
+A match is a feed entry's `posting_id`, so whatever has no match is found by looking, not from a status. `entries --account Checking --unmatched` and `feed-entries --unmatched` list what's left on each side. `unmatch` needs the posting as well as the feed entry, so an agent can't undo a match that someone has changed since it looked.
+
+- **An unmatched posting isn't always a problem.** Opening balances, reversals, adjustments and anything older than the feed have nothing to match.
+- **A match can go out of date.** It covers what the source reported when it was imported. If the source changes the transaction later, such as when a tip is added, the match and the stored amount stay as they were. When the source gives ids, `import` refuses the new version as `changed` and shows the posting it's matched to. Without ids, the new version is stored as another feed entry, unmatched, beside the outdated one. Either way the agent should report it, and the books may need a correction.
+- **One feed entry matches one posting, for exactly the same amount.** One bank line that covers several postings can't be matched, nor can a lender's report of a whole payment when the books record only the principal. To correct an amount so that the bank's figure can still match, reverse the entry in full and post it again.
 
 Whatever an agent reads goes to the company that runs its model, unless the model runs on your own computer.
 
@@ -101,11 +113,11 @@ Holocron assumes US dollars and a calendar fiscal year. It records what you post
 
 SQLite is Holocron's supported database, so your books are one file that you own. The models and the `CreateLedger` migration use portable Rails features. These parts depend on SQLite:
 
-- The `ProtectPostedEntries`, `AddProvenanceToJournalEntries` and `CreateFeedEntries` migrations, which create the triggers. No portable constraint can compare postings with each other or refuse a change, so another database needs its own version that enforces the same rules.
+- The `ProtectPostedEntries`, `AddProvenanceToJournalEntries`, `CreateFeedEntries` and `MatchFeedEntriesToPostings` migrations, which create the triggers. No portable constraint can compare postings with each other or refuse a change, so another database needs its own version that enforces the same rules.
 - `db/structure.sql`, which Rails generates for one database. It replaces `schema.rb`, which can't record triggers.
-- Recording one entry at a time. `post` looks for similar entries and then saves. SQLite lets one connection write at a time, and Rails takes that lock before the check, so two agents can't both record the same transaction. `import` works the same way. A database that allows several writers would need to lock the book first.
+- Recording one entry at a time. `post` looks for similar entries and then saves. SQLite lets one connection write at a time, and Rails takes that lock before the check, so two agents can't both record the same transaction. `import`, `match` and `unmatch` work the same way. A database that allows several writers would need to lock the book first.
 
-**When changing `accounts`, `journal_entries`, `postings` or `feed_entries`:** for some changes, such as `change_column`, Rails rebuilds the SQLite table and silently drops its triggers. Recreate them in the same migration. The tests fail if any go missing.
+**When changing `accounts`, `journal_entries`, `postings` or `feed_entries`:** for some changes, such as `change_column` or adding a foreign key, Rails rebuilds the SQLite table and silently drops its triggers. Recreate them in the same migration. The tests fail if any go missing.
 
 The triggers can't stop someone who edits the database's structure or removes the triggers. SQLite also checks foreign keys only when a connection turns them on. Rails does; other tools may not.
 

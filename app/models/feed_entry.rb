@@ -2,6 +2,7 @@
 class FeedEntry < ApplicationRecord
   belongs_to :account
   belongs_to :book, default: -> { account&.book }
+  belongs_to :posting, optional: true
 
   normalizes :source, :external_id, :description, with: -> { it.strip.presence }
 
@@ -10,17 +11,46 @@ class FeedEntry < ApplicationRecord
   validate :account_is_an_asset_or_liability, if: :account
   validate :metadata_is_an_object
 
+  validates :posting_id, uniqueness: { message: "is already matched to another feed entry" }, allow_nil: true
+  validate :posting_is_the_same_activity, if: :posting
+  validate :match_is_undone_before_another, if: :posting
+
   # Ids of stored entries that whoever is importing this one says are different transactions.
   attribute :distinct_from, default: -> { [] }
 
   # The same sign as a posting: money in is a debit, money out is a credit.
   scope :money_in, -> { where(amount_cents: 1..) }
   scope :money_out, -> { where(amount_cents: ...0) }
+  scope :unmatched, -> { where(posting_id: nil) }
   scope :search, ->(text) { where(arel_table[:description].matches("%#{sanitize_sql_like(text)}%", "\\")) }
+
+  # Records that a posting is how the books account for this. Repeating a match changes nothing.
+  def match(posting) = with_lock { update(posting:) }.tap { |matched| restore_attributes unless matched }
+
+  # Takes the posting this should be matched to, so nobody undoes a match they haven't seen.
+  def unmatch(posting)
+    with_lock do
+      next update(posting: nil) if posting_id.in?([ nil, posting.id ])
+
+      errors.clear
+      errors.add(:base, "The feed entry is matched to another posting")
+      false
+    end
+  end
 
   private
     def account_is_an_asset_or_liability
       errors.add(:account, "must be an asset or a liability, because that's what sources report on") unless account.asset? || account.liability?
+    end
+
+    def posting_is_the_same_activity
+      errors.add(:posting, "must be in the same account") unless posting.account_id == account_id
+      errors.add(:posting, "must have exactly the same amount, in the same direction") unless posting.amount_cents == amount_cents
+      errors.add(:posting, "must belong to a posted entry") unless posting.journal_entry.posted?
+    end
+
+    def match_is_undone_before_another
+      errors.add(:base, "The feed entry is already matched to another posting") if posting_id_in_database && posting_id_changed?
     end
 
     def metadata_is_an_object

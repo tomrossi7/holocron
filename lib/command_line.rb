@@ -1,22 +1,26 @@
 require "optparse"
 
-# The interface behind bin/holocron, designed for AI agents. Only post and import can change anything.
+# The interface behind bin/holocron, designed for AI agents. Only the commands in WRITES can change anything.
 class CommandLine
   # Also decides which options each command accepts. Those outside brackets are required.
   USAGE = {
     "books" => "",
     "accounts" => "--book BOOK [--as-of DATE]",
-    "entries" => "--book BOOK [--from DATE] [--to DATE] [--account ACCOUNT] [--search TEXT] [--id ID] [--limit N] [--offset N]",
+    "entries" => "--book BOOK [--from DATE] [--to DATE] [--account ACCOUNT] [--unmatched] [--search TEXT] [--id ID] [--limit N] [--offset N]",
     "income-statement" => "--book BOOK --from DATE --to DATE",
     "balance-sheet" => "--book BOOK [--as-of DATE]",
     "post" => "--book BOOK < entry.json",
-    "feed-entries" => "--book BOOK [--from DATE] [--to DATE] [--account ACCOUNT] [--search TEXT] [--id ID] [--metadata] [--limit N] [--offset N]",
-    "import" => "--book BOOK --account ACCOUNT < feed.json"
+    "feed-entries" => "--book BOOK [--from DATE] [--to DATE] [--account ACCOUNT] [--unmatched] [--search TEXT] [--id ID] [--metadata] [--limit N] [--offset N]",
+    "import" => "--book BOOK --account ACCOUNT < feed.json",
+    "match" => "--book BOOK --feed-entry ID --posting ID",
+    "unmatch" => "--book BOOK --feed-entry ID --posting ID"
   }
 
+  WRITES = %w[ post import match unmatch ]
+
   HELP = <<~TEXT
-    Holocron: double-entry accounting books. Output is JSON. Only post and import
-    change anything.
+    Holocron: double-entry accounting books. Output is JSON. Only post, import,
+    match and unmatch change anything.
 
     #{USAGE.map { |command, options| "  bin/holocron #{command} #{options}".rstrip }.join("\n")}
 
@@ -26,11 +30,14 @@ class CommandLine
                       Revenue and expense accounts show no balance, because it would add
                       up every year since the book began. Use income-statement to get
                       their activity for a period.
-    entries           Journal entries with all their postings, oldest first. With --account,
-                      also gives that account's total debits, total credits and net activity
-                      over every matching entry, not just this page. For a revenue or expense
-                      account, give --from too, or the totals run from the book's first
-                      entry. If next_offset isn't null, pass it as --offset for the next page.
+    entries           Journal entries with all their postings, oldest first. A matched posting
+                      has a feed_entry_id. With --account, also gives that account's total
+                      debits, total credits and net activity over every matching entry, not
+                      just this page. For a revenue or expense account, give --from too, or
+                      the totals run from the book's first entry. If next_offset isn't null,
+                      pass it as --offset for the next page. Add --unmatched to --account for
+                      only the entries with an unmatched posting in that account. The totals
+                      then count only the unmatched postings.
     income-statement  Revenue, expenses and net income for a period, largest first.
     balance-sheet     Assets, liabilities, equity and their totals as of a date.
                       Both statements leave out accounts whose amount is zero.
@@ -38,11 +45,15 @@ class CommandLine
                       permanent. See below.
     feed-entries      What banks and other sources reported, oldest first, whether or not
                       it's in the books. These never count in balances or statements. With
-                      --account, also gives total money in and out over every match. Add
-                      --metadata to include each one's metadata.
+                      --account, also gives total money in and out over every one found.
+                      A matched one has a posting_id, and the entry_id it belongs to. Add
+                      --unmatched for only those with no match, and --metadata to include
+                      each one's metadata.
     import            Add a batch of feed entries to one asset or liability account, read as
                       JSON from standard input. Send the whole file, even if some of it is
                       already stored. See below.
+    match             Record that a feed entry and a posting are the same activity. See below.
+    unmatch           Undo a match.
 
     BOOK and ACCOUNT are an exact name or an id. Dates are YYYY-MM-DD and inclusive.
     --as-of defaults to today, and --limit to 50. The fiscal year is the calendar year.
@@ -122,6 +133,38 @@ class CommandLine
     succeeded, send it again.
     Feed entries can't be changed or removed here. If you imported something by mistake, give
     its import_id to the person who runs these books.
+
+    Matching feed entries to postings:
+
+      bin/holocron match --book "Example Co" --feed-entry 12 --posting 345
+
+    A feed entry is what a source reported. A posting is one line of a journal entry, and has
+    its own id. Matching them says that they're the same activity. It changes no balances,
+    entries or feed entries, and can be undone.
+    Both must be in the same account, for exactly the same amount in the same direction:
+    money_in matches a debit, and money_out a credit. Dates can differ, as when a check clears
+    later. Each feed entry matches one posting, and each posting one feed entry.
+    Holocron doesn't suggest matches or judge them. An equal amount isn't proof: compare the
+    dates and descriptions, and look for other postings and feed entries that fit as well. If
+    you can't tell which is right, leave them unmatched and say so in your report. The
+    exception is identical transactions, such as two equal fares on one day: if both sides have
+    the same number of them, it doesn't matter which goes with which, so match them all.
+
+    A split expense matches on the bank account's posting, for the whole amount. A transfer or
+    card payment has a posting in each account, and each matches its own account's feed entry.
+    A feed entry with nothing to match may not be in the books yet. If you post it, the answer
+    gives the posting's id.
+    An unmatched posting isn't always a problem. Opening balances, reversals, adjustments and
+    anything from before the feed began have nothing to match.
+    To correct the amount of an entry in an account with a feed, post one that reverses it in
+    full and another that's right. The feed entry can match the new one, but not a difference.
+
+    A match says the books agree with what the source reported when it was imported. If the
+    source changes a transaction later, the match stays and is out of date. import shows that
+    as changed when the source has ids. Without ids, the new version is stored as another feed
+    entry. Either way, report it. Don't take the match as proof of the new amount.
+    unmatch needs the posting you expect to undo, and refuses if it's now matched to another.
+    match and unmatch are safe to repeat.
   TEXT
 
   TEXT_FIELDS = %w[ date description source external_id source_record recorded_by notes ]
@@ -131,7 +174,8 @@ class CommandLine
     invalid: "Correct the row.",
     repeated_id: "An earlier row in this batch has the same external_id. Send each transaction once.",
     changed: "This source's id is already stored with a different date, amount or description. If your row isn't exactly what the source says, " \
-      "correct it. If the source itself changed, leave the row out and report the change, because what's stored can't be changed.",
+      "correct it. If the source itself changed, leave the row out and report the change, because what's stored can't be changed. " \
+      "If the stored one has a posting_id, it's matched to the old version, so say that the books may need correcting too.",
     identical: "Without an id, this row is exactly like a stored entry it names in distinct_from. Identical transactions are told apart by counting them: " \
       "take those ids out of distinct_from, and send every one from that day in the same batch.",
     similar: "Stored entries have the same date and amount, but a different description, source or id. If the row is one of those transactions, " \
@@ -148,7 +192,7 @@ class CommandLine
   end
 
   # Set HOLOCRON_READ_ONLY to give an agent only the commands that read.
-  def self.writes?(arguments) = arguments.first.in?(%w[ post import ]) && ENV["HOLOCRON_READ_ONLY"].blank?
+  def self.writes?(arguments) = arguments.first.in?(WRITES) && ENV["HOLOCRON_READ_ONLY"].blank?
 
   def initialize(input: $stdin, output: $stdout, errors: $stderr)
     @input, @output, @errors = input, output, errors
@@ -193,6 +237,7 @@ class CommandLine
       when "post" then post
       when "feed-entries" then feed_entries
       when "import" then import
+      when "match", "unmatch" then change_match(command)
       end
     end
 
@@ -222,7 +267,10 @@ class CommandLine
         parser.on("--account ACCOUNT")
         parser.on("--search TEXT")
         parser.on("--metadata")
+        parser.on("--unmatched")
         parser.on("--id ID", /\A\d+\z/, &:to_i)
+        parser.on("--feed-entry ID", /\A\d+\z/, &:to_i)
+        parser.on("--posting ID", /\A\d+\z/, &:to_i)
         parser.on("--as-of DATE") { date(it) }
         parser.on("--from DATE") { date(it) }
         parser.on("--to DATE") { date(it) }
@@ -260,17 +308,20 @@ class CommandLine
       entries = entries.where(date: @options[:from]..@options[:to]) if @options[:from] || @options[:to]
       entries = entries.search(@options[:search]) if @options[:search]
 
+      raise Error.new("entries --unmatched needs --account, because most accounts have no feed") if @options[:unmatched] && !@options[:account]
+
       if @options[:account]
-        account = find(book.accounts, @options[:account])
-        entries = entries.where(id: account.postings.select(:journal_entry_id))
-        postings = account.postings.where(journal_entry: entries)
+        account = @options[:unmatched] ? account_with_feed : find(book.accounts, @options[:account])
+        postings = @options[:unmatched] ? account.postings.unmatched : account.postings
+        entries = entries.where(id: postings.select(:journal_entry_id))
+        postings = postings.where(journal_entry: entries)
         totals = { account: { **reference(account), kind: account.kind,
           total_debits: money(postings.debits.sum(:amount_cents)), total_credits: money(-postings.credits.sum(:amount_cents)),
           net_activity: money(account.on_normal_side(postings.sum(:amount_cents))) } }
       end
 
       respond from: @options[:from], to: @options[:to], **totals.to_h, **matching(entries),
-        entries: page(entries).preload(postings: :account).map { entry(it) }
+        entries: page(entries).preload(postings: [ :account, :feed_entry ]).map { entry(it) }
     end
 
     def matching(entries)
@@ -290,7 +341,8 @@ class CommandLine
 
     def posting(posting)
       side = posting.amount_cents.negative? ? :credit : :debit
-      { account: posting.account.name, side => money(posting.amount_cents.abs), description: posting.description }.compact
+      { id: posting.id, account: posting.account.name, side => money(posting.amount_cents.abs), description: posting.description,
+        feed_entry_id: posting.feed_entry&.id }.compact
     end
 
     def income_statement
@@ -386,7 +438,7 @@ class CommandLine
       if entry.errors.of_kind?(:external_id, :taken)
         { recorded_as: entry(book.journal_entries.posted.find_by!(entry.slice(:source, :external_id))) }
       elsif entry.errors.of_kind?(:base, :similar)
-        similar = entry.similar_entries.order(:date, :id).preload(postings: :account).to_a
+        similar = entry.similar_entries.order(:date, :id).preload(postings: [ :account, :feed_entry ]).to_a
         { similar_entries: similar.map { entry(it) },
           help: "If all of these are different transactions, post again with distinct_from: #{similar.map(&:id).sort}" }
       else
@@ -396,6 +448,7 @@ class CommandLine
 
     def feed_entries
       entries = book.feed_entries
+      entries = entries.unmatched if @options[:unmatched]
       entries = entries.where(id: @options[:id]) if @options[:id]
       entries = entries.where(date: @options[:from]..@options[:to]) if @options[:from] || @options[:to]
       entries = entries.search(@options[:search]) if @options[:search]
@@ -407,22 +460,20 @@ class CommandLine
       end
 
       respond from: @options[:from], to: @options[:to], **totals.to_h, **matching(entries),
-        feed_entries: page(entries).preload(:account).map { feed_entry(it, metadata: @options[:metadata]) }
+        feed_entries: page(entries).preload(:account, :posting).map { feed_entry(it, metadata: @options[:metadata]) }
     end
 
     def feed_entry(entry, metadata: false)
       { id: entry.id, account: entry.account.name, date: entry.date, description: entry.description,
         (entry.amount_cents.positive? ? :money_in : :money_out) => money(entry.amount_cents.abs),
-        source: entry.source, external_id: entry.external_id, import_id: entry.import_id, metadata: (entry.metadata if metadata) }.compact
+        source: entry.source, external_id: entry.external_id, import_id: entry.import_id,
+        posting_id: entry.posting_id, entry_id: entry.posting&.journal_entry_id, metadata: (entry.metadata if metadata) }.compact
     end
 
     def import
       ensure_writable "import"
 
-      account = find(book.accounts, @options[:account])
-      unusable = FeedEntry.new(account:).tap(&:validate).errors.full_messages_for(:account).first
-      raise Error.new(unusable, accounts: book.accounts.where(kind: %w[ asset liability ]).order(:name).pluck(:name)) if unusable
-
+      account = account_with_feed
       fields = object(read_json("the batch"), "the batch", %w[ source feed_entries ])
       source, rows = text("source", fields["source"]), fields["feed_entries"]
       raise Error.new("source can't be blank") if source.blank?
@@ -468,6 +519,30 @@ class CommandLine
           { index: problem.index, problem: problem.kind, message: problem.message,
             submitted: row.is_a?(Hash) ? row.except("metadata") : row, existing: problem.existing.map { feed_entry(it) }.presence }.compact
         })
+    end
+
+    def account_with_feed
+      account = find(book.accounts, @options[:account])
+      unusable = FeedEntry.new(account:).tap(&:validate).errors.full_messages_for(:account).first
+      raise Error.new(unusable, accounts: book.accounts.where(kind: %w[ asset liability ]).order(:name).pluck(:name)) if unusable
+
+      account
+    end
+
+    # The transaction takes SQLite's write lock first, so what's found is still there to change.
+    def change_match(command)
+      ensure_writable command
+
+      FeedEntry.transaction do
+        feed_entry = book.feed_entries.find_by(id: @options[:"feed-entry"]) || raise(Error.new("No feed entry in this book has the id #{@options[:"feed-entry"]}"))
+        posting = book.postings.where(journal_entry: JournalEntry.posted).find_by(id: @options[:posting]) ||
+          raise(Error.new("No posting in this book has the id #{@options[:posting]}. A posting's id isn't its entry's id"))
+        done = command == "match" ? feed_entry.match(posting) : feed_entry.unmatch(posting)
+        records = { feed_entry: feed_entry(feed_entry), entry: entry(posting.journal_entry) }
+        raise Error.new("Nothing was changed. #{feed_entry.errors.full_messages.to_sentence}.", **records) unless done
+
+        respond "#{command}ed": records
+      end
     end
 
     def money_in_and_out(money_in, money_out) = { money_in: money(money_in), money_out: money(-money_out) }

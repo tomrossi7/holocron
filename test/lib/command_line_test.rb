@@ -53,7 +53,7 @@ class CommandLineTest < ActiveSupport::TestCase
       { "account" => "Checking", "debit" => "9700.00" },
       { "account" => "Processing fees", "debit" => "300.00" },
       { "account" => "Subscriptions", "credit" => "10000.00" }
-    ], entry["postings"]
+    ], entry["postings"].map { it.except("id") }
     assert_equal [ entry ], holocron("entries", "--book", "Studio", "--id", entry["id"].to_s)["entries"]
   end
 
@@ -193,7 +193,7 @@ class CommandLineTest < ActiveSupport::TestCase
   test "a posted entry reads back with everything that was recorded" do
     posted = holocron("post", "--book", "Studio", input: SUBMISSION)["posted"]
 
-    assert_equal SUBMISSION, posted.except("id")
+    assert_equal SUBMISSION, posted.except("id").merge("postings" => posted["postings"].map { it.except("id") })
     assert_equal posted, holocron("entries", "--book", "Studio", "--id", posted["id"].to_s)["entries"].sole
     assert_equal [ "First Harbor" ], holocron("books")["books"].last["sources"]
   end
@@ -239,7 +239,8 @@ class CommandLineTest < ActiveSupport::TestCase
 
   test "writing can be turned off" do
     with_copied_database do |database|
-      { [ "post", "--book", "Studio" ] => SUBMISSION, [ "import", "--book", "Studio", "--account", "Checking" ] => BATCH }.each do |arguments, input|
+      pair = [ "--book", "Studio", "--feed-entry", "1", "--posting", "1" ]
+      { [ "post", "--book", "Studio" ] => SUBMISSION, [ "import", "--book", "Studio", "--account", "Checking" ] => BATCH, [ "match", *pair ] => nil, [ "unmatch", *pair ] => nil }.each do |arguments, input|
         _, errors, status = run_executable(*arguments, database:, stdin_data: input.to_json, environment: { "HOLOCRON_READ_ONLY" => "1" })
 
         assert_equal 1, status.exitstatus
@@ -359,6 +360,93 @@ class CommandLineTest < ActiveSupport::TestCase
       output, errors, = waiting.value
       assert_empty errors
       assert_equal [ 1, 1 ], JSON.parse(output).values_at("added", "already_stored")
+    end
+  end
+
+  test "a match shows on both sides, and leaves both unmatched lists" do
+    posting = holocron("post", "--book", "Studio", input: SUBMISSION)["posted"]["postings"].last
+    import({ "source" => "First Harbor", "feed_entries" => [ { "date" => "2025-03-07", "description" => "ACH HOST CO", "money_out" => "12.50" } ] })
+    unmatched = -> {
+      entries, feed = [ "entries", "feed-entries" ].map { holocron(it, "--book", "Studio", "--account", "Checking", "--unmatched", "--from", "2025-01-01") }
+      [ entries["entries"].size, entries["account"]["total_credits"], feed["matching_entries"] ]
+    }
+    feed_entry = holocron("feed-entries", "--book", "Studio", "--unmatched")["feed_entries"].sole
+    pair = [ "--book", "Studio", "--feed-entry", feed_entry["id"].to_s, "--posting", posting["id"].to_s ]
+    assert_equal [ 2, "19.50", 1 ], unmatched.call
+
+    matched = holocron("match", *pair)["matched"]
+    assert_equal [ 1, "7.00", 0 ], unmatched.call
+    assert_equal [ posting["id"], matched["entry"]["id"] ], matched["feed_entry"].values_at("posting_id", "entry_id")
+    assert_equal [ nil, feed_entry["id"] ], matched["entry"]["postings"].pluck("feed_entry_id")
+    assert_equal matched["feed_entry"], holocron("feed-entries", "--book", "Studio", "--id", feed_entry["id"].to_s)["feed_entries"].sole
+    assert_equal matched["entry"], holocron("entries", "--book", "Studio", "--id", matched["entry"]["id"].to_s)["entries"].sole
+
+    assert_match "another posting", error("unmatch", *pair[..-2], accounts(:checking).postings.first.id.to_s)["error"]
+    assert_equal feed_entry, holocron("unmatch", *pair)["unmatched"]["feed_entry"]
+    assert_equal [ 2, "19.50", 1 ], unmatched.call
+  end
+
+  test "a refused match says why and shows both sides" do
+    import BATCH
+    coffee, payment = accounts(:checking).feed_entries.order(:date).to_a
+    wrong = accounts(:checking).postings.last
+    refused = error("match", "--book", "Studio", "--feed-entry", coffee.id.to_s, "--posting", wrong.id.to_s)
+
+    assert_match "exactly the same amount", refused["error"]
+    assert_equal [ coffee.id, wrong.journal_entry_id ], [ refused["feed_entry"]["id"], refused["entry"]["id"] ]
+    draft_id = JournalEntry.insert!({ book_id: books(:studio).id, date: "2025-03-05", description: "Draft" }, returning: :id).first["id"]
+    draft = Posting.create!(journal_entry_id: draft_id, account: accounts(:checking), amount_cents: 20_00)
+    assert_match "No posting", error("match", "--book", "Studio", "--feed-entry", payment.id.to_s, "--posting", draft.id.to_s)["error"]
+    assert_match "No feed entry", error("match", "--book", "Rental", "--feed-entry", payment.id.to_s, "--posting", wrong.id.to_s)["error"]
+    assert_match "needs --account", error("entries", "--book", "Studio", "--unmatched")["error"]
+    assert_match "asset or a liability", error("entries", "--book", "Studio", "--unmatched", "--account", "Hosting")["error"]
+  end
+
+  test "a source's change to a matched transaction shows what it's matched to" do
+    import BATCH
+    coffee = accounts(:checking).feed_entries.find_by!(external_id: "TX-1")
+    posting = post("2025-03-04", hosting: 4_50, checking: -4_50).postings.last
+    assert coffee.match(posting)
+
+    refused = error("import", "--book", "Studio", "--account", "Checking", input: { **BATCH, "feed_entries" => [ { **BATCH["feed_entries"].first, "money_out" => "5.50" } ] })
+    assert_equal [ "changed", posting.id ], refused["problems"].sole.then { [ it["problem"], it["existing"].sole["posting_id"] ] }
+    assert_match "posting_id", refused["help"]["changed"]
+  end
+
+  test "a match that waits while its import is undone says the feed entry is gone" do
+    with_copied_database do |database|
+      run_executable("import", "--book", "Studio", "--account", "Checking", database:, stdin_data: BATCH.to_json)
+      posted = JSON.parse(run_executable("post", "--book", "Studio", database:, stdin_data: SUBMISSION.to_json).first)["posted"]
+      id = JSON.parse(run_executable("feed-entries", "--book", "Studio", database:).first)["feed_entries"].first["id"]
+      other, waiting = SQLite3::Database.new(database), nil
+      other.transaction(:immediate) do
+        waiting = Thread.new { run_executable("match", "--book", "Studio", "--feed-entry", id.to_s, "--posting", posted["postings"].last["id"].to_s, database:) }
+        sleep 2 # Long enough for the match to start and reach the lock.
+        other.execute "DELETE FROM feed_entries"
+      end
+
+      assert_match "No feed entry", JSON.parse(waiting.value[1])["error"]
+    end
+  end
+
+  test "agents matching at once never share a posting or replace each other's match" do
+    with_copied_database do |database|
+      coffee = { "date" => "2025-03-04", "description" => "Coffee", "money_out" => "12.50" }
+      run_executable("import", "--book", "Studio", "--account", "Checking", database:, stdin_data: { "source" => "Bank", "feed_entries" => [ coffee ] * 2 }.to_json)
+      record = ->(submission) { JSON.parse(run_executable("post", "--book", "Studio", database:, stdin_data: submission.to_json).first)["posted"] }
+      first = record[SUBMISSION]
+      second = record[{ **SUBMISSION, "external_id" => "TX-2", "distinct_from" => [ first["id"] ] }]
+      postings = [ first, second ].map { it["postings"].last["id"] }
+
+      feed_entries = JSON.parse(run_executable("feed-entries", "--book", "Studio", database:).first)["feed_entries"].pluck("id")
+      results = feed_entries.product(postings).map { |feed_entry, posting|
+        Thread.new { run_executable("match", "--book", "Studio", "--feed-entry", feed_entry.to_s, "--posting", posting.to_s, database:) }
+      }.map(&:value)
+
+      won = results.filter_map { |output, _, status| JSON.parse(output)["matched"]["feed_entry"].values_at("id", "posting_id") if status.success? }
+      stored = JSON.parse(run_executable("feed-entries", "--book", "Studio", database:).first)["feed_entries"].filter_map { it.values_at("id", "posting_id") if it["posting_id"] }
+      assert_equal won.sort, stored
+      assert results.reject { |_, _, status| status.success? }.all? { |_, errors, _| errors.include?("Nothing was changed") }
     end
   end
 
