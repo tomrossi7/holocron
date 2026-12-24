@@ -23,6 +23,14 @@ class WaveTest < ActiveSupport::TestCase
     end
   end
 
+  test "a draft doesn't stop its transaction from being imported" do
+    book = Book.create!(name: "Interrupted")
+    JournalEntry.insert!({ book_id: book.id, date: "2023-06-01", description: "Draft", external_id: "102" })
+    WaveImport.new(book, "#{@directory}/accounting.csv").call
+
+    assert_equal @book.journal_entries.count, book.journal_entries.posted.count
+  end
+
   test "import stops at rows it cannot post exactly" do
     header, row = File.readlines("#{@directory}/accounting.csv", chomp: true).first(2)
     fields = CSV.parse("#{header}\n#{row}", headers: true, liberal_parsing: true).first.to_h.transform_keys { it.delete_prefix("\uFEFF") }

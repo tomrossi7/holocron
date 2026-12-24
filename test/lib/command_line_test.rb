@@ -205,6 +205,7 @@ class CommandLineTest < ActiveSupport::TestCase
   end
 
   test "a repeated post shows the entry that already exists" do
+    JournalEntry.insert!({ book_id: books(:studio).id, date: "2025-03-04", description: "Draft", **SUBMISSION.slice("source", "external_id").symbolize_keys })
     posted = holocron("post", "--book", "Studio", input: SUBMISSION)["posted"]
     without_id = SUBMISSION.except("external_id")
 

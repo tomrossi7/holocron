@@ -17,7 +17,7 @@ class JournalEntry < ApplicationRecord
     validates :recorded_by, presence: true
     validates :source, presence: true, if: -> { external_id || source_record }
     validates :notes, presence: { message: "must explain an entry that has no source_record" }, unless: :source_record
-    validates :external_id, uniqueness: { scope: [ :book_id, :source ], message: "is already recorded for this source" }, allow_nil: true
+    validates :external_id, uniqueness: { scope: [ :book_id, :source ], conditions: -> { posted }, message: "is already recorded for this source" }, allow_nil: true
     validate :similar_entries_are_distinct
   end
 

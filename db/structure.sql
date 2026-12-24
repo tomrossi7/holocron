@@ -52,7 +52,7 @@ CREATE TRIGGER accounts_keep_their_kind BEFORE UPDATE ON accounts WHEN NEW.kind 
 BEGIN SELECT RAISE(ABORT, 'accounts keep their kind'); END;
 CREATE TRIGGER accounts_are_never_replaced BEFORE INSERT ON accounts WHEN EXISTS (SELECT 1 FROM accounts WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'accounts keep their kind'); END;
-CREATE UNIQUE INDEX "index_journal_entries_on_external_id" ON "journal_entries" (book_id, COALESCE(source, ''), external_id) /*application='Holocron'*/;
+CREATE UNIQUE INDEX "index_journal_entries_on_external_id" ON "journal_entries" (book_id, COALESCE(source, ''), external_id) WHERE posted /*application='Holocron'*/;
 INSERT INTO "schema_migrations" (version) VALUES
 ('20261224180000'),
 ('20261224130001'),

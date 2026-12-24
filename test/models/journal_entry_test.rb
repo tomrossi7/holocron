@@ -133,6 +133,16 @@ class JournalEntryTest < ActiveSupport::TestCase
     end
   end
 
+  test "a draft doesn't use up its source's id, but posting it would" do
+    JournalEntry.insert!({ book_id: books(:studio).id, date: "2024-01-01", description: "Draft", source: "First Harbor", external_id: "1" })
+    draft = JournalEntry.find_by!(external_id: "1")
+    draft.postings.create!(account: accounts(:hosting), amount_cents: 5_00)
+    draft.postings.create!(account: accounts(:checking), amount_cents: -5_00)
+
+    recording(external_id: "1").save!(context: :recording)
+    assert_database_refuses("UNIQUE constraint failed") { draft.update_column(:posted, true) }
+  end
+
   test "different sources can use the same id" do
     recording(external_id: "1").save!(context: :recording)
 

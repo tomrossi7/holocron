@@ -304,7 +304,7 @@ class CommandLine
     # What the entry collided with, so the agent can compare them.
     def conflicts(entry)
       if entry.errors.of_kind?(:external_id, :taken)
-        { recorded_as: entry(book.journal_entries.find_by!(entry.slice(:source, :external_id))) }
+        { recorded_as: entry(book.journal_entries.posted.find_by!(entry.slice(:source, :external_id))) }
       elsif entry.errors.of_kind?(:base, :similar)
         similar = entry.similar_entries.order(:date, :id).preload(postings: :account).to_a
         { similar_entries: similar.map { entry(it) },
