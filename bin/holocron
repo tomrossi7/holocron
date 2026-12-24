@@ -1,9 +1,11 @@
 #!/usr/bin/env ruby
 require_relative "../config/application"
 
-# Queries can hold private financial details, so they aren't logged.
+# Queries can hold private financial details, so they aren't logged. An environment's
+# own settings can replace the first logger, so Active Record's is removed as well.
 Rails.application.config.logger = Logger.new(nil)
 Rails.application.initialize!
+ActiveRecord::Base.logger = nil
 
 ActiveRecord::Base.establish_connection(ActiveRecord::Base.connection_db_config.configuration_hash.merge(readonly: true))
 

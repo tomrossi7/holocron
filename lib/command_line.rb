@@ -71,7 +71,7 @@ class CommandLine
   private
     def answer(command = "help", *arguments)
       return HELP if command.in?(%w[ help --help -h ])
-      raise Error.new("Unknown command: #{command}", commands: USAGE.keys) unless USAGE.key?(command)
+      raise Error.new("Unknown command: #{command.inspect}", commands: USAGE.keys) unless USAGE.key?(command)
 
       @options = parse(command, arguments)
       return HELP if @options[:help]

@@ -25,7 +25,7 @@ bin/holocron income-statement --book "My books" --from 2026-01-01 --to 2026-12-3
 bin/holocron balance-sheet --book "My books" --as-of 2026-12-31
 ```
 
-These commands can't change your books: they open the database read-only. That covers `bin/holocron` only. An agent that can run other programs could still open the database another way, so limit it to `bin/holocron` if you want it to have read-only access.
+These commands can't change your books: they open the database read-only. That needs a database in SQLite's WAL mode, which Rails sets the first time it opens one. For a backup in another mode, run `bin/rails runner Book.count` on it once first. That covers `bin/holocron` only. An agent that can run other programs could still open the database another way, so limit it to `bin/holocron` if you want it to have read-only access.
 
 Whatever an agent reads goes to the company that runs its model, unless the model runs on your own computer.
 

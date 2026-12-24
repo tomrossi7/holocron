@@ -152,6 +152,19 @@ class CommandLineTest < ActiveSupport::TestCase
     CommandLine::USAGE.each_key { assert_match "holocron #{it}", help }
   end
 
+  test "text that isn't valid UTF-8 is still answered in JSON" do
+    assert_match "Unknown command", error("\xFF")["error"]
+    assert_match /invalid byte sequence/i, error("accounts", "--book", "\xFF")["error"]
+  end
+
+  test "queries are never logged, because they can hold private details" do
+    environment = { "RAILS_ENV" => "production", "RAILS_LOG_LEVEL" => "debug", "SECRET_KEY_BASE" => "x" * 64 }
+    output, errors, status = run_executable("books", database: Book.connection_db_config.database, environment:)
+
+    assert status.success?, errors
+    assert_equal [ "Rental", "Studio" ], JSON.parse(output)["books"].pluck("name")
+  end
+
   test "a missing or unreadable database is reported, not created or changed" do
     Dir.mktmpdir do |directory|
       _, errors, status = run_executable("books", database: "#{directory}/missing.sqlite3")
@@ -168,8 +181,8 @@ class CommandLineTest < ActiveSupport::TestCase
   end
 
   private
-    def run_executable(*arguments, database: nil, **options)
-      environment = database ? { "DATABASE_URL" => "sqlite3:#{database}" } : {}
+    def run_executable(*arguments, database: nil, environment: {}, **options)
+      environment = { **environment, "DATABASE_URL" => "sqlite3:#{database}" } if database
       Open3.capture3(environment, Rails.root.join("bin/holocron").to_s, *arguments, **options)
     end
 
