@@ -1,0 +1,22 @@
+Trial Balance
+Example
+As of 2024-02-29
+Report Type: Accrual (Paid & Unpaid)
+""
+ACCOUNT NUMBER,ACCOUNTS,DEBIT,CREDIT
+,Assets,,
+,Bank,"5,970.60",0.00
+,Fund ,"5,000.00",0.00
+,Total Assets,"10,970.60",0.00
+,Liabilities,,
+,Total Liabilities,0.00,0.00
+,Equity,,
+,Capital,0.00,"10,000.00"
+,Profit for all prior years,0.00,970.55
+,Total Equity,0.00,"10,970.55"
+,Income,,
+,Sales,0.00,0.05
+,Total Income,0.00,0.05
+,Expenses,,
+,Total Expenses,0.00,0.00
+,Total for all accounts,"10,970.60","10,970.60"

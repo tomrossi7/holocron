@@ -1,0 +1,19 @@
+Profit and Loss
+Example
+Date Range: 2023-01-01 to 2023-12-31
+Report Type: Accrual (Paid & Unpaid)
+""
+ACCOUNT NUMBER,ACCOUNTS,"Jan 01, 2023 to Dec 31, 2023"
+,Income,
+,Sales,"$1,000.00"
+,Total Income,"$1,000.00"
+""
+,Total Cost of Goods Sold,$0.00
+""
+,Gross Profit,"$1,000.00"
+""
+,Operating Expenses,
+,Fees,$29.45
+,Total Operating Expenses,$29.45
+""
+,Net Profit,$970.55

@@ -1,0 +1,22 @@
+<% {
+  checking: "asset", savings: "asset", equipment: "asset", accumulated_depreciation: "asset",
+  credit_card: "liability", bank_loan: "liability",
+  opening_balances: "equity", owner_capital: "equity", owner_draws: "equity",
+  subscriptions: "revenue",
+  hosting: "expense", processing_fees: "expense", interest: "expense", depreciation: "expense"
+}.each do |name, kind| %>
+<%= name %>:
+  book: studio
+  name: <%= name.to_s.humanize %>
+  kind: <%= kind %>
+<% end %>
+
+rental_checking:
+  book: rental
+  name: Checking
+  kind: asset
+
+rent:
+  book: rental
+  name: Rent
+  kind: revenue

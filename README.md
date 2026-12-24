@@ -1,0 +1,87 @@
+# Holocron
+
+An open-source, agent-native bookkeeping application. **Your books. Your data. Your agent.**
+
+This first phase is the accounting engine: a double-entry ledger used from the Rails console. There is no interface yet.
+
+## Setup
+
+You need the Ruby in `.ruby-version` and the `sqlite3` command-line tool.
+
+```sh
+bin/setup --skip-server
+bin/rails test
+```
+
+## Using it
+
+A `Book` is one set of financial records. It has `Account`s and `JournalEntry` records, and each entry has `Posting`s to accounts.
+
+```ruby
+book = Book.create!(name: "My books")
+checking = book.accounts.create!(name: "Checking", kind: :asset)
+opening  = book.accounts.create!(name: "Opening balances", kind: :equity)
+
+book.journal_entries.create!(date: "2026-01-01", description: "Opening balance", postings_attributes: [
+  { account: checking, amount_cents: 5_000_00 },
+  { account: opening,  amount_cents: -5_000_00 }
+])
+
+checking.balance(Date.new(2026, 1, 31))
+book.balances(Date.new(2026, 1, 31))                          # where each account stands
+book.activity(Date.new(2026, 1, 1)..Date.new(2026, 1, 31))    # how much each account changed
+book.income_statement(Date.new(2026, 1, 1)..Date.new(2026, 12, 31)).net_income
+book.balance_sheet(Date.new(2026, 12, 31)).total_assets
+```
+
+Amounts are integer cents. In a posting, debits are positive and credits are negative. Balances, activity and statements use each account's normal side, so a loan you owe is a positive number.
+
+An account's kind is asset, liability, equity, revenue or expense, and can't change later. Its category is an optional label for grouping, such as "Cash and Bank".
+
+## Rules the ledger keeps
+
+- **Entries balance.** An entry needs at least two postings that add up to zero. The model explains the problem, and the database refuses to mark an unbalanced entry as posted even if validations are skipped. Only posted entries count in balances and statements.
+- **Books stay separate.** Foreign keys that include the book stop an entry from using another book's account.
+- **Posted entries are permanent.** Creating an entry posts it, and database triggers then refuse any change, addition or deletion. To correct a mistake, post another entry that reverses or adjusts it.
+- **Statements come from the ledger.** Nothing stores a balance. Books are never closed: the balance sheet works out retained and current-year earnings when you ask for it.
+
+Holocron assumes US dollars and a calendar fiscal year. It records what you post, so cash-basis books come from posting revenue and expenses when money moves. Opening balances are an ordinary entry against an equity account.
+
+## Database requirements
+
+SQLite is the only supported database today. The models and the `CreateLedger` migration use portable Rails features. These parts are specific to SQLite:
+
+- The `ProtectPostedEntries` migration, which creates the triggers. No portable constraint can compare postings with each other or refuse a change, so another database needs its own version that enforces the same rules.
+- `db/structure.sql`, which Rails generates for one database. It replaces `schema.rb`, which can't record triggers.
+
+**When changing `journal_entries` or `postings`:** for some changes, such as `change_column`, Rails rebuilds the SQLite table and silently drops its triggers. Recreate them in the same migration. The tests fail if any go missing.
+
+The triggers can't stop someone who edits the database's structure or removes the triggers. SQLite also checks foreign keys only when a connection turns them on. Rails does; other tools may not.
+
+## Checking it against Wave
+
+`bin/rails test` includes an invented example. To check your own books, keep the exports **outside this repository**, with one folder per book:
+
+1. In Wave, choose Settings > Data Export > "Export all transactions as CSV". Unzip the emailed file into `data-export/`.
+2. Under Reports, open the report you want, choose Details for a P&L or balance sheet, then Export > CSV. Name the files:
+   - `profit-and-loss-detail_2025-01-01_2025-12-31.csv`
+   - `balance-sheet-detail_2025-12-31.csv`
+   - `trial-balance_2025-12-31.csv`
+3. Import and compare:
+
+```sh
+bin/rails "wave:import[My books,/path/to/exports/my-books/data-export/accounting.csv]"
+bin/rails "wave:reconcile[My books,/path/to/exports/my-books]"
+```
+
+Importing again skips transactions already in the book. It does not pick up later edits made to them in Wave.
+
+To compare every folder as a test, point `HOLOCRON_WAVE_EXPORTS` at the folder that holds them:
+
+```sh
+HOLOCRON_WAVE_EXPORTS=/path/to/exports bin/rails test test/lib/private_wave_books_test.rb
+```
+
+## License
+
+[MIT](LICENSE)
