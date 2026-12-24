@@ -13,8 +13,8 @@ class CommandLineTest < ActiveSupport::TestCase
 
   test "books lists each book with the dates it covers" do
     assert_equal [
-      { "id" => books(:rental).id, "name" => "Rental", "entries" => 0, "first_entry" => nil, "last_entry" => nil },
-      { "id" => books(:studio).id, "name" => "Studio", "entries" => 6, "first_entry" => "2023-12-31", "last_entry" => "2025-01-10" }
+      { "id" => books(:rental).id, "name" => "Rental", "entries" => 0, "first_entry" => nil, "last_entry" => nil, "sources" => [] },
+      { "id" => books(:studio).id, "name" => "Studio", "entries" => 6, "first_entry" => "2023-12-31", "last_entry" => "2025-01-10", "sources" => [] }
     ], holocron("books")["books"]
   end
 
@@ -153,8 +153,18 @@ class CommandLineTest < ActiveSupport::TestCase
   end
 
   test "text that isn't valid UTF-8 is still answered in JSON" do
-    assert_match "Unknown command", error("\xFF")["error"]
-    assert_match /invalid byte sequence/i, error("accounts", "--book", "\xFF")["error"]
+    [ [ "\xFF" ], [ "accounts", "--book", "\xFF" ], [ "accounts", "--book", "Studio", "--", "\xFF" ] ].each do |arguments|
+      assert_match "UTF-8", error(*arguments)["error"]
+    end
+  end
+
+  test "text in other languages works whatever the computer's locale" do
+    with_copied_database do |database|
+      output, errors, status = run_executable("entries", "--book", "Studio", "--search", "Café", database:, environment: { "LC_ALL" => "C" })
+
+      assert status.success?, errors
+      assert_equal 0, JSON.parse(output)["matching_entries"]
+    end
   end
 
   test "queries are never logged, because they can hold private details" do
@@ -180,22 +190,113 @@ class CommandLineTest < ActiveSupport::TestCase
     end
   end
 
+  test "a posted entry reads back with everything that was recorded" do
+    posted = holocron("post", "--book", "Studio", input: SUBMISSION)["posted"]
+
+    assert_equal SUBMISSION, posted.except("id")
+    assert_equal posted, holocron("entries", "--book", "Studio", "--id", posted["id"].to_s)["entries"].sole
+    assert_equal [ "First Harbor" ], holocron("books")["books"].last["sources"]
+  end
+
+  test "a source record can be any JSON" do
+    posted = holocron("post", "--book", "Studio", input: { **SUBMISSION, "source_record" => { "amount" => -12.5 } })["posted"]
+
+    assert_equal '{"amount":-12.5}', posted["source_record"]
+  end
+
+  test "a repeated post shows the entry that already exists" do
+    posted = holocron("post", "--book", "Studio", input: SUBMISSION)["posted"]
+    without_id = SUBMISSION.except("external_id")
+
+    repeated = error("post", "--book", "Studio", input: SUBMISSION)
+    assert_equal posted, repeated["recorded_as"]
+    assert_match "external_id is already recorded for this source", repeated["error"]
+    assert_equal [ posted ], error("post", "--book", "Studio", input: without_id)["similar_entries"]
+    assert_not_equal posted["id"], holocron("post", "--book", "Studio", input: { **without_id, "distinct_from" => [ posted["id"] ] })["posted"]["id"]
+  end
+
+  test "mistakes in a submission are explained, and nothing is posted" do
+    hosting, checking = SUBMISSION["postings"]
+    {
+      { "postings" => [ hosting, { **checking, "credit" => "12.00" } ] } => "Postings must balance",
+      { "postings" => [ hosting, { **checking, "credit" => 12.5 } ] } => "text with two decimals",
+      { "postings" => [ hosting, { **checking, "debit" => "12.50" } ] } => "either a debit or a credit",
+      { "postings" => [ hosting, { **checking, "account" => "Chequing" } ] } => "No account matches",
+      { "postings" => [ hosting, { **checking, "description" => { "a" => 1 } } ] } => "description must be text",
+      { "postings" => [ { **hosting, "debit" => "0.00" }, { **checking, "credit" => "0.00" } ] } => "Amounts are positive",
+      { "source_record" => "ACH\0HOST" } => "without null characters",
+      { "distinct_from" => 1 } => "must be a list of entry ids",
+      { "date" => "3/4/2025" } => "YYYY-MM-DD",
+      { "memo" => "Oops" } => "Unknown field in the entry: memo",
+      { "recorded_by" => nil } => "Recorded by can't be blank"
+    }.each do |change, message|
+      assert_no_difference(-> { JournalEntry.count }) { assert_match message, error("post", "--book", "Studio", input: { **SUBMISSION, **change })["error"] }
+    end
+    assert_match "Can't read the entry", error("post", "--book", "Studio", input: "{")["error"]
+    assert_match "UTF-8", error("post", "--book", "Studio", input: "{\"notes\":\"\xE9\"}")["error"]
+  end
+
+  test "posting can be turned off" do
+    with_copied_database do |database|
+      _, errors, status = run_executable("post", "--book", "Studio", database:, stdin_data: SUBMISSION.to_json, environment: { "HOLOCRON_READ_ONLY" => "1" })
+
+      assert_equal 1, status.exitstatus
+      assert_match "HOLOCRON_READ_ONLY", JSON.parse(errors)["error"]
+    end
+  end
+
+  test "commands that read open the database read-only" do
+    with_copied_database do |database|
+      system "sqlite3", database, "PRAGMA journal_mode = DELETE", out: File::NULL, exception: true
+
+      assert_no_changes(-> { File.binread(database) }) { run_executable("books", database:) }
+    end
+  end
+
+  test "agents posting the same transaction at once record it once, with or without an id" do
+    [ SUBMISSION, SUBMISSION.except("external_id") ].each do |submission|
+      with_copied_database do |database|
+        results = 4.times.map { Thread.new { run_executable("post", "--book", "Studio", database:, stdin_data: submission.to_json) } }.map(&:value)
+
+        assert_equal 1, results.count { |_, _, status| status.success? }
+        assert results.all? { |output, errors, _| "#{output}#{errors}".match?(/"posted"|"recorded_as"|"similar_entries"/) }
+        assert_equal 1, JSON.parse(run_executable("books", database:).first)["books"].last["entries"]
+      end
+    end
+  end
+
   private
+    SUBMISSION = {
+      "date" => "2025-03-04", "description" => "Café hosting", "notes" => "Same as last month", "source" => "First Harbor", "external_id" => "TX-1",
+      "source_record" => " 2025-03-04,TX-1,\"ACH HOST CO\",-12.50", "recorded_by" => "Test agent",
+      "postings" => [ { "account" => "Hosting", "debit" => "12.50" }, { "account" => "Checking", "credit" => "12.50", "description" => "ACH" } ]
+    }
+
+    # Separate processes can't see this test's uncommitted records, only the fixtures.
+    def with_copied_database
+      Dir.mktmpdir do |directory|
+        system "sqlite3", Book.connection_db_config.database, ".backup #{directory}/copy.sqlite3", exception: true
+        yield "#{directory}/copy.sqlite3"
+      end
+    end
+
     def run_executable(*arguments, database: nil, environment: {}, **options)
       environment = { **environment, "DATABASE_URL" => "sqlite3:#{database}" } if database
       Open3.capture3(environment, Rails.root.join("bin/holocron").to_s, *arguments, **options)
     end
 
-    def holocron(*arguments)
+    def holocron(*arguments, input: nil)
       output, errors = StringIO.new, StringIO.new
-      assert_equal 0, CommandLine.new(output:, errors:).run(arguments), errors.string
+      assert_equal 0, CommandLine.new(input: stdin(input), output:, errors:).run(arguments), errors.string
       JSON.parse(output.string)
     end
 
-    def error(*arguments)
+    def error(*arguments, input: nil)
       output, errors = StringIO.new, StringIO.new
-      assert_equal 1, CommandLine.new(output:, errors:).run(arguments)
+      assert_equal 1, CommandLine.new(input: stdin(input), output:, errors:).run(arguments)
       assert_empty output.string
       JSON.parse(errors.string)
     end
+
+    def stdin(input) = StringIO.new(input.is_a?(Hash) ? input.to_json : input.to_s)
 end

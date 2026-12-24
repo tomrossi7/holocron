@@ -125,17 +125,78 @@ class JournalEntryTest < ActiveSupport::TestCase
     ].each { |change| assert_database_refuses("posted entries are permanent", &change) }
   end
 
-  test "the same external record cannot be posted twice in a book" do
-    attributes = { date: "2024-01-01", description: "Imported", external_id: "wave-1" }
-    postings = { checking: 100_00, subscriptions: -100_00 }.map { |name, cents| { account: accounts(name), amount_cents: cents } }
-    books(:studio).journal_entries.create!(**attributes, postings_attributes: postings)
+  test "a source's id can be used once in a book, however the entry is added" do
+    [ nil, "First Harbor" ].each do |source|
+      recording(source:, external_id: "1").save!
 
-    assert_raises(ActiveRecord::RecordNotUnique) do
-      JournalEntry.transaction(requires_new: true) { books(:studio).journal_entries.create!(**attributes, postings_attributes: postings) }
+      assert_database_refuses("UNIQUE constraint failed") { recording(source:, external_id: "1").save! }
     end
   end
 
+  test "different sources can use the same id" do
+    recording(external_id: "1").save!(context: :recording)
+
+    assert recording(external_id: "1", source: "Bayside", date: "2024-03-01").valid?(:recording)
+    assert_not recording(external_id: "1", date: "2024-03-01").valid?(:recording)
+  end
+
+  test "a source's id stays used, whatever the recorder says is distinct" do
+    entry = recording(external_id: "1").tap { it.save!(context: :recording) }
+
+    assert_not recording(external_id: "1", distinct_from: [ entry.id ]).valid?(:recording)
+  end
+
+  test "a repeated amount on the same date needs every similar entry to be named" do
+    first = recording.tap { it.save!(context: :recording) }
+    assert_not recording.valid?(:recording)
+
+    second = recording(distinct_from: [ first.id ]).tap { it.save!(context: :recording) }
+    assert_not recording(distinct_from: [ first.id, 0 ]).valid?(:recording)
+    assert recording(distinct_from: [ first.id, second.id ]).valid?(:recording)
+  end
+
+  test "only another source's dates are expected to differ" do
+    recording(date: "2024-01-10").save!(context: :recording)
+
+    assert recording(date: "2024-01-11").valid?(:recording)
+    assert_not recording(date: "2024-01-15", source: "Bayside").valid?(:recording)
+    assert_not recording(date: "2024-01-05", source: "Bayside").valid?(:recording)
+    assert recording(date: "2024-01-16", source: "Bayside").valid?(:recording)
+  end
+
+  test "a transfer is recognized from the second bank's side" do
+    recording(amounts: { savings: 500_00, checking: -500_00 }).save!(context: :recording)
+
+    assert_not recording(source: "Bayside", date: "2024-01-02", amounts: { savings: 500_00, credit_card: -500_00 }).valid?(:recording)
+  end
+
+  test "a reversal isn't mistaken for the original, but the same payment split differently is questioned" do
+    recording(amounts: { hosting: 30_00, interest: 20_00, checking: -50_00 }).save!(context: :recording)
+
+    assert recording(amounts: { hosting: -30_00, interest: -20_00, checking: 50_00 }).valid?(:recording)
+    assert_not recording(amounts: { hosting: 50_00, checking: -50_00 }).valid?(:recording)
+  end
+
+  test "similar entries are only questioned when recording" do
+    2.times { post "2024-01-01", checking: 100_00, subscriptions: -100_00 }
+
+    assert_equal 200_00, accounts(:checking).balance(Date.new(2024, 1, 1))
+  end
+
+  test "an entry says who recorded it, and explains itself when it has no source record" do
+    assert_not recording(recorded_by: " ").valid?(:recording)
+    assert_not recording(source: nil).valid?(:recording)
+    assert_not recording(source: nil, source_record: nil, external_id: "1", notes: "Annual depreciation").valid?(:recording)
+    assert_not recording(source: nil, source_record: nil).valid?(:recording)
+    assert recording(source: nil, source_record: nil, notes: "Annual depreciation").valid?(:recording)
+  end
+
   private
+    def recording(amounts: { hosting: 5_00, checking: -5_00 }, **attributes)
+      books(:studio).journal_entries.new(date: "2024-01-01", description: "Hosting", source: "First Harbor", source_record: "HOST CO -5.00",
+        recorded_by: "Test agent", postings_attributes: amounts.map { |name, amount_cents| { account: accounts(name), amount_cents: } }, **attributes)
+    end
+
     def assert_database_refuses(message, &change)
       error = assert_raises(ActiveRecord::StatementInvalid) { JournalEntry.transaction(requires_new: true) { change.call } }
       assert_match message, error.message

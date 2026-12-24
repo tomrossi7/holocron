@@ -14,7 +14,7 @@ class WaveImport
     raise ArgumentError, "Some rows have no Transaction ID" if transactions.keys.any?(&:blank?)
 
     JournalEntry.transaction do
-      transactions.except(*@book.journal_entries.pluck(:external_id)).each { |id, rows| post(id, rows) }
+      transactions.except(*@book.journal_entries.where(source: nil).pluck(:external_id)).each { |id, rows| post(id, rows) }
     end
   end
 

@@ -7,6 +7,8 @@ Rails.application.config.logger = Logger.new(nil)
 Rails.application.initialize!
 ActiveRecord::Base.logger = nil
 
-ActiveRecord::Base.establish_connection(ActiveRecord::Base.connection_db_config.configuration_hash.merge(readonly: true))
+# Neither mode creates a missing database.
+mode = CommandLine.writes?(ARGV) ? :readwrite : :readonly
+ActiveRecord::Base.establish_connection(ActiveRecord::Base.connection_db_config.configuration_hash.merge(mode => true))
 
 exit CommandLine.new.run(ARGV)

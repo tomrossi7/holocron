@@ -22,13 +22,12 @@ FOREIGN KEY ("book_id")
 CREATE INDEX "index_postings_on_book_id" ON "postings" ("book_id") /*application='Holocron'*/;
 CREATE INDEX "index_postings_on_journal_entry_id" ON "postings" ("journal_entry_id") /*application='Holocron'*/;
 CREATE INDEX "index_postings_on_account_id" ON "postings" ("account_id") /*application='Holocron'*/;
-CREATE TABLE "journal_entries" ("id" integer PRIMARY KEY AUTOINCREMENT NOT NULL, "book_id" integer NOT NULL, "date" date NOT NULL, "description" varchar NOT NULL, "notes" text, "external_id" varchar, "posted" boolean DEFAULT FALSE NOT NULL, "created_at" datetime(6) NOT NULL, CONSTRAINT "fk_rails_42c38ff434"
+CREATE TABLE "journal_entries" ("id" integer PRIMARY KEY AUTOINCREMENT NOT NULL, "book_id" integer NOT NULL, "date" date NOT NULL, "description" varchar NOT NULL, "notes" text, "external_id" varchar, "posted" boolean DEFAULT FALSE NOT NULL, "created_at" datetime(6) NOT NULL, "source" varchar /*application='Holocron'*/, "source_record" text /*application='Holocron'*/, "recorded_by" varchar /*application='Holocron'*/, CONSTRAINT "fk_rails_42c38ff434"
 FOREIGN KEY ("book_id")
   REFERENCES "books" ("id")
 , CONSTRAINT posted_is_a_boolean CHECK (typeof(posted) = 'integer' AND posted IN (0, 1)));
 CREATE INDEX "index_journal_entries_on_book_id" ON "journal_entries" ("book_id") /*application='Holocron'*/;
 CREATE INDEX "index_journal_entries_on_book_id_and_date" ON "journal_entries" ("book_id", "date") /*application='Holocron'*/;
-CREATE UNIQUE INDEX "index_journal_entries_on_book_id_and_external_id" ON "journal_entries" ("book_id", "external_id") /*application='Holocron'*/;
 CREATE UNIQUE INDEX "index_journal_entries_on_id_and_book_id" ON "journal_entries" ("id", "book_id") /*application='Holocron'*/;
 CREATE TRIGGER journal_entries_start_unposted BEFORE INSERT ON journal_entries
 WHEN NEW.posted OR EXISTS (SELECT 1 FROM journal_entries WHERE id = NEW.id)
@@ -53,7 +52,9 @@ CREATE TRIGGER accounts_keep_their_kind BEFORE UPDATE ON accounts WHEN NEW.kind 
 BEGIN SELECT RAISE(ABORT, 'accounts keep their kind'); END;
 CREATE TRIGGER accounts_are_never_replaced BEFORE INSERT ON accounts WHEN EXISTS (SELECT 1 FROM accounts WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'accounts keep their kind'); END;
+CREATE UNIQUE INDEX "index_journal_entries_on_external_id" ON "journal_entries" (book_id, COALESCE(source, ''), external_id) /*application='Holocron'*/;
 INSERT INTO "schema_migrations" (version) VALUES
+('20261224180000'),
 ('20261224130001'),
 ('20261224130000');
 

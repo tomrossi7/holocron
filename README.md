@@ -2,7 +2,7 @@
 
 An open-source, agent-native bookkeeping application. **Your books. Your data. Your agent.**
 
-So far it has a double-entry ledger, which you add to from the Rails console, and a read-only command line that lets an AI agent explore it.
+So far it has a double-entry ledger and a command line that lets an AI agent explore it and record entries.
 
 ## Setup
 
@@ -13,7 +13,7 @@ bin/setup --skip-server
 bin/rails test
 ```
 
-## Exploring books with an agent
+## Using books with an agent
 
 Tell your agent to run `bin/holocron --help`. That one page explains every command, and answers are JSON:
 
@@ -23,9 +23,24 @@ bin/holocron accounts --book "My books" --as-of 2026-12-31
 bin/holocron entries --book "My books" --account Hosting --from 2026-01-01 --to 2026-12-31
 bin/holocron income-statement --book "My books" --from 2026-01-01 --to 2026-12-31
 bin/holocron balance-sheet --book "My books" --as-of 2026-12-31
+bin/holocron post --book "My books" < entry.json
 ```
 
-These commands can't change your books: they open the database read-only. That needs a database in SQLite's WAL mode, which Rails sets the first time it opens one. For a backup in another mode, run `bin/rails runner Book.count` on it once first. That covers `bin/holocron` only. An agent that can run other programs could still open the database another way, so limit it to `bin/holocron` if you want it to have read-only access.
+Only `post` can change your books. To let an agent read and nothing else, set `HOLOCRON_READ_ONLY=1` where the agent can't unset it, or allow it only the other commands.
+
+The reading commands open the database read-only. That needs a database in SQLite's WAL mode, which Rails sets the first time it opens one. For a backup in another mode, run `bin/rails runner Book.count` on it once first. That covers `bin/holocron` only. An agent that can run other programs could still open the database another way, so limit it to `bin/holocron`.
+
+### Where entries come from
+
+Each entry an agent posts keeps the `source` of the information, the source's own id for it (`external_id`), the original line as the source wrote it (`source_record`), who recorded it (`recorded_by`) and, where the source doesn't make it plain, the reasoning (`notes`). Like the rest of a posted entry, these never change. `recorded_by` is what the agent says about itself, not proof.
+
+### Recording something twice
+
+- **The same id from the same source is always refused.** The database enforces this for every entry, however it's added.
+- **Running a `post` again is always refused,** with or without an id, because it matches the entry it made the first time. So after an interruption, run it again. Two agents posting at once are handled one after the other.
+- **A likely duplicate is questioned.** `post` stops when an account already has the same amount on the same date, or within five days if it came from a different source. The agent can say they're different transactions by naming each existing entry in `distinct_from`. This is a prompt to check, not a rule of the ledger, and entries added from the Rails console skip it.
+
+None of this catches a payment recorded with a different amount, or one that the same source later gives a different date and id. Comparing the account with a bank statement does.
 
 Whatever an agent reads goes to the company that runs its model, unless the model runs on your own computer.
 
