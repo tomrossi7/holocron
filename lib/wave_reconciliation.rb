@@ -45,9 +45,9 @@ class WaveReconciliation
       statement = @book.income_statement(dates)
 
       named(statement.revenue).merge(named(statement.expenses)).merge(
-        "Total Income" => statement.revenue.values.sum,
-        "Gross Profit" => statement.revenue.values.sum,
-        "Total Operating Expenses" => statement.expenses.values.sum,
+        "Total Income" => statement.total_revenue,
+        "Gross Profit" => statement.total_revenue,
+        "Total Operating Expenses" => statement.total_expenses,
         "Net Profit" => statement.net_income
       )
     end
@@ -77,13 +77,13 @@ class WaveReconciliation
       year = @book.income_statement(date.beginning_of_year..date)
       debits = named(sheet.assets).merge(named(year.expenses)).merge(
         "Total Assets" => sheet.total_assets,
-        "Total Expenses" => year.expenses.values.sum
+        "Total Expenses" => year.total_expenses
       )
       credits = [ sheet.liabilities, sheet.equity, year.revenue ].map { named(it) }.reduce(:merge).merge(
         "Total Liabilities" => sheet.total_liabilities,
         "Profit for all prior years" => sheet.retained_earnings,
         "Total Equity" => sheet.equity.values.sum + sheet.retained_earnings,
-        "Total Income" => year.revenue.values.sum
+        "Total Income" => year.total_revenue
       )
 
       debits.merge(credits.transform_values(&:-@))

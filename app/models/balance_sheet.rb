@@ -15,6 +15,7 @@ class BalanceSheet
   def total_assets = assets.values.sum
   def total_liabilities = liabilities.values.sum
   def total_equity = equity.values.sum + retained_earnings + current_year_earnings
+  def total_liabilities_and_equity = total_liabilities + total_equity
 
   private
     def net_income_to_date

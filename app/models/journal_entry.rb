@@ -6,6 +6,14 @@ class JournalEntry < ApplicationRecord
   validates :date, :description, presence: true
   validate :postings_balance
 
+  scope :posted, -> { where(posted: true) }
+  scope :search, ->(text) {
+    pattern = "%#{sanitize_sql_like(text)}%"
+    where(arel_table[:description].matches(pattern, "\\"))
+      .or(where(arel_table[:notes].matches(pattern, "\\")))
+      .or(where(id: Posting.search(text).select(:journal_entry_id)))
+  }
+
   # Must follow has_many :postings, so the postings are saved first. The database
   # refuses to post an entry that doesn't balance, or to change one afterwards.
   after_create { update_column :posted, true }

@@ -2,7 +2,7 @@
 
 An open-source, agent-native bookkeeping application. **Your books. Your data. Your agent.**
 
-This first phase is the accounting engine: a double-entry ledger used from the Rails console. There is no interface yet.
+So far it has a double-entry ledger, which you add to from the Rails console, and a read-only command line that lets an AI agent explore it.
 
 ## Setup
 
@@ -13,7 +13,23 @@ bin/setup --skip-server
 bin/rails test
 ```
 
-## Using it
+## Exploring books with an agent
+
+Tell your agent to run `bin/holocron --help`. That one page explains every command, and answers are JSON:
+
+```sh
+bin/holocron books
+bin/holocron accounts --book "My books" --as-of 2026-12-31
+bin/holocron entries --book "My books" --account Hosting --from 2026-01-01 --to 2026-12-31
+bin/holocron income-statement --book "My books" --from 2026-01-01 --to 2026-12-31
+bin/holocron balance-sheet --book "My books" --as-of 2026-12-31
+```
+
+These commands can't change your books: they open the database read-only. That covers `bin/holocron` only. An agent that can run other programs could still open the database another way, so limit it to `bin/holocron` if you want it to have read-only access.
+
+Whatever an agent reads goes to the company that runs its model, unless the model runs on your own computer.
+
+## Using the ledger
 
 A `Book` is one set of financial records. It has `Account`s and `JournalEntry` records, and each entry has `Posting`s to accounts.
 

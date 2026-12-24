@@ -1,0 +1,10 @@
+#!/usr/bin/env ruby
+require_relative "../config/application"
+
+# Queries can hold private financial details, so they aren't logged.
+Rails.application.config.logger = Logger.new(nil)
+Rails.application.initialize!
+
+ActiveRecord::Base.establish_connection(ActiveRecord::Base.connection_db_config.configuration_hash.merge(readonly: true))
+
+exit CommandLine.new.run(ARGV)

@@ -5,5 +5,8 @@ class IncomeStatement
 
   def revenue = @activity.select { |account, _| account.revenue? }
   def expenses = @activity.select { |account, _| account.expense? }
-  def net_income = revenue.values.sum - expenses.values.sum
+
+  def total_revenue = revenue.values.sum
+  def total_expenses = expenses.values.sum
+  def net_income = total_revenue - total_expenses
 end
