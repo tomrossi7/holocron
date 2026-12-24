@@ -56,6 +56,51 @@ class JournalEntryTest < ActiveSupport::TestCase
     end
   end
 
+  test "a posted entry's postings cannot be taken by another entry" do
+    posting = post("2024-01-01", checking: 100_00, subscriptions: -100_00).postings.first
+    draft_id = JournalEntry.insert!({ book_id: books(:rental).id, date: "2024-01-01", description: "Draft" }, returning: :id).first["id"]
+
+    assert_database_refuses("posted entries are permanent") do
+      Posting.connection.execute <<~SQL
+        REPLACE INTO postings (id, book_id, journal_entry_id, account_id, amount_cents)
+        VALUES (#{posting.id}, #{books(:rental).id}, #{draft_id}, #{accounts(:rent).id}, 1)
+      SQL
+    end
+  end
+
+  test "an unposted entry cannot take a posted entry's place" do
+    entry = post("2024-01-01", checking: 100_00, subscriptions: -100_00)
+    draft_id = JournalEntry.insert!({ book_id: entry.book_id, date: "2020-01-01", description: "Draft" }, returning: :id).first["id"]
+
+    assert_database_refuses("entries keep their id") do
+      JournalEntry.connection.execute "UPDATE OR REPLACE journal_entries SET id = #{entry.id} WHERE id = #{draft_id}"
+    end
+  end
+
+  test "an entry is either posted or not" do
+    draft_id = JournalEntry.insert!({ book_id: books(:studio).id, date: "2024-01-01", description: "Draft" }, returning: :id).first["id"]
+    Posting.insert_all!({ checking: 1, hosting: -1 }.map { |name, amount_cents|
+      { book_id: books(:studio).id, journal_entry_id: draft_id, account_id: accounts(name).id, amount_cents: }
+    })
+
+    assert_database_refuses("CHECK constraint failed") { JournalEntry.connection.execute "UPDATE journal_entries SET posted = 2" }
+  end
+
+  test "the database refuses a fraction of a cent" do
+    entry_id = JournalEntry.insert!({ book_id: books(:studio).id, date: "2024-01-01", description: "Draft" }, returning: :id).first["id"]
+
+    assert_database_refuses("CHECK constraint failed") do
+      Posting.connection.execute <<~SQL
+        INSERT INTO postings (book_id, journal_entry_id, account_id, amount_cents)
+        VALUES (#{books(:studio).id}, #{entry_id}, #{accounts(:checking).id}, 10.5)
+      SQL
+    end
+  end
+
+  test "a posting without an entry is invalid" do
+    assert_not Posting.new(account: accounts(:checking), amount_cents: 1).valid?
+  end
+
   test "posted entries cannot be changed, extended or deleted, even in bulk" do
     entry = post("2024-01-01", checking: 100_00, subscriptions: -100_00)
     posting = { book_id: entry.book_id, journal_entry_id: entry.id, account_id: accounts(:checking).id, amount_cents: 1 }

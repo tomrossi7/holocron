@@ -56,7 +56,7 @@ class WaveReconciliation
       sheet = @book.balance_sheet(date)
       cash, other = sheet.assets.partition { |account, _| account.category == "Cash and Bank" }.map(&:to_h)
       long_term, current = other.partition { |account, _| account.category.in?(LONG_TERM_ASSETS) }.map(&:to_h)
-      retained = sheet.equity.select { |account, _| account.category.start_with?("Retained Earnings") }
+      retained = sheet.equity.select { |account, _| account.category.to_s.start_with?("Retained Earnings") }
 
       [ sheet.assets, sheet.liabilities, sheet.equity ].map { named(it) }.reduce(:merge).merge(
         "Total Cash and Bank" => cash.values.sum,

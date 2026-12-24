@@ -42,6 +42,13 @@ class StatementsTest < ActiveSupport::TestCase
     assert_equal(-500_00, books(:studio).income_statement(Date.new(2023, 5, 1)..Date.new(2023, 5, 31)).net_income)
   end
 
+  test "a balance sheet still balances if entries are posted while it is being read" do
+    sheet = books(:studio).balance_sheet(Date.new(2024, 12, 31))
+    post "2024-06-01", checking: 50_00, subscriptions: -50_00
+
+    assert_equal sheet.total_assets, sheet.total_liabilities + sheet.total_equity
+  end
+
   test "balance sheet at the end of the first year" do
     sheet = books(:studio).balance_sheet(Date.new(2023, 12, 31))
 

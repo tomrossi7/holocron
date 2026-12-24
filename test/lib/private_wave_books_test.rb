@@ -7,6 +7,7 @@ class PrivateWaveBooksTest < ActiveSupport::TestCase
     skip "HOLOCRON_WAVE_EXPORTS is not set" unless ENV["HOLOCRON_WAVE_EXPORTS"]
 
     directories = Dir.glob("#{ENV["HOLOCRON_WAVE_EXPORTS"]}/*/")
+    assert_not_empty directories
     books = directories.index_with { Book.create!(name: it) }
     books.each { |directory, book| WaveImport.new(book, "#{directory}/data-export/accounting.csv").call }
 

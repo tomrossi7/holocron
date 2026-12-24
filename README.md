@@ -42,7 +42,7 @@ An account's kind is asset, liability, equity, revenue or expense, and can't cha
 
 - **Entries balance.** An entry needs at least two postings that add up to zero. The model explains the problem, and the database refuses to mark an unbalanced entry as posted even if validations are skipped. Only posted entries count in balances and statements.
 - **Books stay separate.** Foreign keys that include the book stop an entry from using another book's account.
-- **Posted entries are permanent.** Creating an entry posts it, and database triggers then refuse any change, addition or deletion. To correct a mistake, post another entry that reverses or adjusts it.
+- **Posted entries are permanent.** Creating an entry posts it, and database triggers then refuse any change, addition or deletion. To correct a mistake, post another entry that reverses or adjusts it. An account's kind can't change either, because that would rewrite past statements.
 - **Statements come from the ledger.** Nothing stores a balance. Books are never closed: the balance sheet works out retained and current-year earnings when you ask for it.
 
 Holocron assumes US dollars and a calendar fiscal year. It records what you post, so cash-basis books come from posting revenue and expenses when money moves. Opening balances are an ordinary entry against an equity account.
@@ -54,7 +54,7 @@ SQLite is the only supported database today. The models and the `CreateLedger` m
 - The `ProtectPostedEntries` migration, which creates the triggers. No portable constraint can compare postings with each other or refuse a change, so another database needs its own version that enforces the same rules.
 - `db/structure.sql`, which Rails generates for one database. It replaces `schema.rb`, which can't record triggers.
 
-**When changing `journal_entries` or `postings`:** for some changes, such as `change_column`, Rails rebuilds the SQLite table and silently drops its triggers. Recreate them in the same migration. The tests fail if any go missing.
+**When changing `accounts`, `journal_entries` or `postings`:** for some changes, such as `change_column`, Rails rebuilds the SQLite table and silently drops its triggers. Recreate them in the same migration. The tests fail if any go missing.
 
 The triggers can't stop someone who edits the database's structure or removes the triggers. SQLite also checks foreign keys only when a connection turns them on. Rails does; other tools may not.
 
@@ -75,6 +75,8 @@ bin/rails "wave:reconcile[My books,/path/to/exports/my-books]"
 ```
 
 Importing again skips transactions already in the book. It does not pick up later edits made to them in Wave.
+
+The comparison doesn't split out cost of goods sold, or current and long-term liabilities. A book that uses them shows differences on Wave's lines for them, and on "Gross Profit" and "Total Operating Expenses" if it has cost of goods sold.
 
 To compare every folder as a test, point `HOLOCRON_WAVE_EXPORTS` at the folder that holds them:
 

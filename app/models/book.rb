@@ -3,6 +3,7 @@ class Book < ApplicationRecord
   has_many :journal_entries
   has_many :postings
 
+  normalizes :name, with: -> { it.strip }
   validates :name, presence: true, uniqueness: true
 
   # Where each account stands at the end of a date.

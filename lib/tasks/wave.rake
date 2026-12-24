@@ -9,6 +9,7 @@ namespace :wave do
   desc "Compare a book with Wave's exported statements: wave:reconcile['Book name',path/to/directory]"
   task :reconcile, [ :book, :directory ] => :environment do |_, args|
     comparisons = WaveReconciliation.new(Book.find_by!(name: args.book), args.directory).comparisons
+    abort "No Wave statements found in #{args.directory}" if comparisons.empty?
     differences = comparisons.reject(&:match?)
 
     puts "# #{args.book}: Holocron compared with Wave", ""

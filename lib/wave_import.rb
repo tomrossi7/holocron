@@ -11,6 +11,7 @@ class WaveImport
 
   def call
     transactions = CSV.read(@path, headers: true, encoding: "bom|utf-8").group_by { it["Transaction ID"] }
+    raise ArgumentError, "Some rows have no Transaction ID" if transactions.keys.any?(&:blank?)
 
     JournalEntry.transaction do
       transactions.except(*@book.journal_entries.pluck(:external_id)).each { |id, rows| post(id, rows) }
@@ -31,9 +32,11 @@ class WaveImport
     end
 
     def account(row)
-      @book.accounts
-        .create_with(kind: KINDS.fetch(row["Account Group"]), category: row["Account Type"])
-        .find_or_create_by!(name: row["Account Name"])
+      kind = KINDS.fetch(row["Account Group"])
+      account = @book.accounts.create_with(kind:, category: row["Account Type"]).find_or_create_by!(name: row["Account Name"])
+      raise ArgumentError, "#{account.name} is already #{account.kind} in this book, but #{kind} in Wave" unless account.kind == kind
+
+      account
     end
 
     def amount_cents(row)
@@ -41,6 +44,9 @@ class WaveImport
     end
 
     def cents(amount)
-      (amount.to_s.delete(",").to_d * 100).to_i
+      cents = BigDecimal(amount.to_s.delete(",").presence || "0") * 100
+      raise ArgumentError, "#{amount} has a fraction of a cent" unless cents.frac.zero?
+
+      cents.to_i
     end
 end
