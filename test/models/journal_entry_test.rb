@@ -129,7 +129,7 @@ class JournalEntryTest < ActiveSupport::TestCase
     [ nil, "First Harbor" ].each do |source|
       recording(source:, external_id: "1").save!
 
-      assert_database_refuses("UNIQUE constraint failed") { recording(source:, external_id: "1").save! }
+      assert_database_refuses("recorded only once") { recording(source:, external_id: "1").save! }
     end
   end
 
@@ -140,7 +140,8 @@ class JournalEntryTest < ActiveSupport::TestCase
     draft.postings.create!(account: accounts(:checking), amount_cents: -5_00)
 
     recording(external_id: "1").save!(context: :recording)
-    assert_database_refuses("UNIQUE constraint failed") { draft.update_column(:posted, true) }
+    assert_database_refuses("recorded only once") { draft.update_column(:posted, true) }
+    assert_database_refuses("recorded only once") { JournalEntry.connection.execute "UPDATE OR REPLACE journal_entries SET posted = 1 WHERE id = #{draft.id}" }
   end
 
   test "different sources can use the same id" do

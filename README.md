@@ -82,7 +82,7 @@ Holocron assumes US dollars and a calendar fiscal year. It records what you post
 
 SQLite is the only supported database today. The models and the `CreateLedger` migration use portable Rails features. These parts are specific to SQLite:
 
-- The `ProtectPostedEntries` migration, which creates the triggers. No portable constraint can compare postings with each other or refuse a change, so another database needs its own version that enforces the same rules.
+- The `ProtectPostedEntries` and `AddProvenanceToJournalEntries` migrations, which create the triggers. No portable constraint can compare postings with each other or refuse a change, so another database needs its own version that enforces the same rules.
 - `db/structure.sql`, which Rails generates for one database. It replaces `schema.rb`, which can't record triggers.
 
 **When changing `accounts`, `journal_entries` or `postings`:** for some changes, such as `change_column`, Rails rebuilds the SQLite table and silently drops its triggers. Recreate them in the same migration. The tests fail if any go missing.
