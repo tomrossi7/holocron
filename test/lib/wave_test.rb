@@ -23,12 +23,12 @@ class WaveTest < ActiveSupport::TestCase
     end
   end
 
-  test "a draft doesn't stop its transaction from being imported" do
-    book = Book.create!(name: "Interrupted")
-    JournalEntry.insert!({ book_id: book.id, date: "2023-06-01", description: "Draft", external_id: "102" })
-    WaveImport.new(book, "#{@directory}/accounting.csv").call
+  test "importing again leaves edited and voided entries alone" do
+    edited, voided = [ "101", "102" ].map { @book.journal_entries.find_by!(external_id: it) }
+    assert edited.edit(version: 0, edited_by: "Editor", date: "2020-01-01")
+    assert voided.edit(version: 0, edited_by: "Editor", voided: true)
 
-    assert_equal @book.journal_entries.count, book.journal_entries.posted.count
+    assert_no_changes(-> { JournalEntry.order(:id).map(&:attributes) }) { WaveImport.new(@book, "#{@directory}/accounting.csv").call }
   end
 
   test "import stops at rows it cannot post exactly" do

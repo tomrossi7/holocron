@@ -1,13 +1,24 @@
 class JournalEntry < ApplicationRecord
   belongs_to :book
   has_many :postings, inverse_of: :journal_entry
-  accepts_nested_attributes_for :postings
+  accepts_nested_attributes_for :postings, allow_destroy: true
 
-  normalizes :source, :external_id, :recorded_by, with: -> { it.strip.presence }
-  normalizes :source_record, with: -> { it.presence }
+  attr_readonly :book_id, :source, :external_id, :source_record, :recorded_by, :created_at
+
+  normalizes :source, :external_id, :recorded_by, :edited_by, with: -> { it.strip.presence }
+  normalizes :source_record, :notes, with: -> { it.presence }
 
   validates :date, :description, presence: true
   validate :postings_balance
+
+  validates :edited_by, absence: true, on: :create
+
+  with_options on: :update do
+    validates :edited_by, presence: true
+    validates :notes, presence: { message: "must explain an entry that has no source_record" }, if: :notes_was, unless: :source_record
+    validate :every_edit_names_its_editor
+    validate :matches_still_hold
+  end
 
   # Ids of similar entries that whoever is recording this one says are different transactions.
   attribute :distinct_from, default: -> { [] }
@@ -17,11 +28,11 @@ class JournalEntry < ApplicationRecord
     validates :recorded_by, presence: true
     validates :source, presence: true, if: -> { external_id || source_record }
     validates :notes, presence: { message: "must explain an entry that has no source_record" }, unless: :source_record
-    validates :external_id, uniqueness: { scope: [ :book_id, :source ], conditions: -> { posted }, message: "is already recorded for this source" }, allow_nil: true
+    validates :external_id, uniqueness: { scope: [ :book_id, :source ], message: "is already recorded for this source" }, allow_nil: true
     validate :similar_entries_are_distinct
   end
 
-  scope :posted, -> { where(posted: true) }
+  scope :posted, -> { where(voided: false) }
   scope :search, ->(text) {
     pattern = "%#{sanitize_sql_like(text)}%"
     where(arel_table[:description].matches(pattern, "\\"))
@@ -29,22 +40,77 @@ class JournalEntry < ApplicationRecord
       .or(where(id: Posting.search(text).select(:journal_entry_id)))
   }
 
-  # Must follow has_many :postings, so the postings are saved first. The database
-  # refuses to post an entry that doesn't balance, or to change one afterwards.
-  after_create { update_column :posted, true }
+  around_save :save_with_postings
+
+  # Raises StaleObjectError unless version is the current one. Postings are the complete list:
+  # those with an id are kept, and any left out are removed.
+  def edit(version:, postings: nil, **changes)
+    transaction do
+      reload lock: true
+      raise ActiveRecord::StaleObjectError.new(self, "edit") unless lock_version == version
+
+      changes[:postings_attributes] = postings + left_out_of(postings) if postings
+      update(changes)
+    end
+  ensure
+    # Otherwise the next save would include what was refused.
+    restore_attributes
+    self.postings.reset
+  end
+
+  # Counts as a change even if it's the same person. So every edit has to say whose it is, and
+  # Rails checks the version even when only postings change.
+  def edited_by=(name)
+    super
+    edited_by_will_change!
+  end
+
+  def saving? = @saving
 
   # Entries that might record the same transaction, because they put the same amount in
   # the same account. Another source can date a payment a few days apart; one source won't.
+  # An edit can change the date and amounts, so an edited entry is also known by its source record.
   def similar_entries
-    entries = book.journal_entries.posted
-    entries.where(date:).or(entries.where(date: (date - 5)..(date + 5)).where(self.class.arel_table[:source].is_distinct_from(source)))
+    entries = book.journal_entries
+    same_amount = entries.where(date:).or(entries.where(date: (date - 5)..(date + 5)).where(self.class.arel_table[:source].is_distinct_from(source)))
       .where(id: postings.map { Posting.where(it.slice(:account_id, :amount_cents)) }.reduce(:or).select(:journal_entry_id))
+    return same_amount unless source_record
+
+    entries.where(id: same_amount).or(entries.where(source:, source_record:).where.not(edited_by: nil))
   end
 
   private
+    def left_out_of(listed)
+      ids = listed.filter_map { it.with_indifferent_access[:id].presence&.to_i }
+      raise ArgumentError, "Each posting's id can appear only once" if ids.uniq!
+
+      (posting_ids - ids).map { { id: it, _destroy: true } }
+    end
+
     def postings_balance
-      errors.add(:postings, "must number at least two") if postings.size < 2
-      errors.add(:postings, "must balance") unless postings.sum { it.amount_cents.to_i }.zero?
+      kept = postings.reject(&:marked_for_destruction?)
+      errors.add(:postings, "must number at least two") if kept.size < 2
+      errors.add(:postings, "must balance") unless kept.sum { it.amount_cents.to_i }.zero?
+    end
+
+    def every_edit_names_its_editor
+      errors.add(:edited_by, "must be given with each edit") if edited_by && !edited_by_changed?
+    end
+
+    def matches_still_hold
+      feed_entries = FeedEntry.where(posting_id: postings.filter_map(&:id)).index_by(&:posting_id)
+      postings.select { feed_entries.key?(it.id) }.each do |posting|
+        next unless voided? || posting.marked_for_destruction? || posting.account_id_changed? || posting.amount_cents_changed?
+
+        errors.add(:base, "Posting #{posting.id} is matched to feed entry #{feed_entries[posting.id].id}, so keep its id, account and amount, or unmatch it first")
+      end
+    end
+
+    def save_with_postings
+      @saving = true
+      yield
+    ensure
+      @saving = false
     end
 
     def similar_entries_are_distinct

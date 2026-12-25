@@ -4,6 +4,8 @@ class FeedEntry < ApplicationRecord
   belongs_to :book, default: -> { account&.book }
   belongs_to :posting, optional: true
 
+  attr_readonly :book_id, :account_id, :import_id, :date, :description, :amount_cents, :source, :external_id, :metadata, :created_at
+
   normalizes :source, :external_id, :description, with: -> { it.strip.presence }
 
   validates :date, :description, :source, :import_id, presence: true
@@ -25,7 +27,7 @@ class FeedEntry < ApplicationRecord
   scope :search, ->(text) { where(arel_table[:description].matches("%#{sanitize_sql_like(text)}%", "\\")) }
 
   # Records that a posting is how the books account for this. Repeating a match changes nothing.
-  def match(posting) = with_lock { update(posting:) }.tap { |matched| restore_attributes unless matched }
+  def match(posting) = with_lock { update(posting: posting.reload) }.tap { |matched| restore_attributes unless matched }
 
   # Takes the posting this should be matched to, so nobody undoes a match they haven't seen.
   def unmatch(posting)
@@ -46,7 +48,7 @@ class FeedEntry < ApplicationRecord
     def posting_is_the_same_activity
       errors.add(:posting, "must be in the same account") unless posting.account_id == account_id
       errors.add(:posting, "must have exactly the same amount, in the same direction") unless posting.amount_cents == amount_cents
-      errors.add(:posting, "must belong to a posted entry") unless posting.journal_entry.posted?
+      errors.add(:posting, "must not belong to a voided entry") unless JournalEntry.posted.exists?(posting.journal_entry_id)
     end
 
     def match_is_undone_before_another

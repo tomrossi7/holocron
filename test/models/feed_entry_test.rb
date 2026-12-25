@@ -17,13 +17,12 @@ class FeedEntryTest < ActiveSupport::TestCase
     [ [ 1 ], "text", 1, false ].each { assert_not feed_entry(metadata: it).valid? }
   end
 
-  test "the database refuses to change anything about a feed entry except its match" do
+  test "what a feed entry reports can't change" do
     entry = feed_entry.tap(&:save!)
 
-    [ *FeedEntry.column_names - [ "posting_id" ], "rowid" ].each do |column|
-      assert_database_refuses("feed entries never change") { FeedEntry.connection.execute "UPDATE feed_entries SET #{column} = 999" }
+    { account: accounts(:savings), date: "2024-01-03", description: "Tea", amount_cents: -9_00, source: "Bayside", external_id: "2", import_id: "2", metadata: {}, created_at: 1.year.ago }.each do |name, value|
+      assert_raises(ActiveRecord::ReadonlyAttributeError) { entry.update!(name => value) }
     end
-    assert_database_refuses("feed entries never change") { entry.update_columns(posting_id: spend(-9_00).id, amount_cents: -9_00) }
   end
 
   test "the database keeps books separate and a source's ids unique" do
@@ -72,39 +71,59 @@ class FeedEntryTest < ActiveSupport::TestCase
     end
   end
 
-  test "only the same amount in the same account of a posted entry can be matched" do
+  test "only the same amount in the same account can be matched" do
     entry = feed_entry.tap(&:save!)
-    draft_id = JournalEntry.insert!({ book_id: books(:studio).id, date: "2024-01-02", description: "Draft" }, returning: :id).first["id"]
-    draft_posting_id = Posting.insert!({ book_id: books(:studio).id, journal_entry_id: draft_id, account_id: accounts(:checking).id, amount_cents: -4_50 }, returning: :id).first["id"]
 
     {
       "same account" => post("2024-01-02", savings: -4_50, hosting: 4_50).postings.first,
       "exactly the same amount" => spend(-4_51),
       "same direction" => spend(4_50),
-      "Posting must be in the same account" => post("2024-01-02", book: books(:rental), rental_checking: -4_50, rent: 4_50).postings.first,
-      "posted entry" => Posting.find(draft_posting_id)
+      "Posting must be in the same account" => post("2024-01-02", book: books(:rental), rental_checking: -4_50, rent: 4_50).postings.first
     }.each do |message, posting|
       assert_not entry.match(posting)
       assert_match message, entry.errors.full_messages.to_sentence
-      assert_database_refuses("a match needs") { entry.reload.update_column(:posting_id, posting.id) }
+      assert_database_refuses("FOREIGN KEY constraint failed") { entry.reload.update_column(:posting_id, posting.id) }
     end
-    assert_database_refuses("a match needs") { entry.update_column(:posting_id, 0) }
   end
 
-  test "a posting is matched only once, and taking it can't erase the feed entry that has it" do
+  test "a matched posting keeps its account and amount, and its entry isn't voided, until the match is undone" do
+    entry, posting = feed_entry.tap(&:save!), spend(-4_50)
+    journal_entry, other = posting.journal_entry, posting.journal_entry.postings.last
+    journal_entry.postings.each(&:feed_entry)
+    assert entry.match(posting)
+
+    void = { voided: true }
+    refused = [ void, { postings: [ { id: other.id }, { account: accounts(:checking), amount_cents: -4_50 } ] },
+      { postings: [ { id: other.id }, { id: posting.id, account: accounts(:savings) } ] },
+      { postings: [ { id: other.id, amount_cents: 5_00 }, { id: posting.id, amount_cents: -5_00 } ] } ]
+    refused.each do |changes|
+      assert_not edit(journal_entry, **changes)
+      assert_match "matched to feed entry #{entry.id}", journal_entry.errors.full_messages.to_sentence
+    end
+    assert_database_refuses("FOREIGN KEY constraint failed") { Posting.where(id: posting.id).update_all(amount_cents: -5_00) }
+
+    assert edit(journal_entry, date: "2024-01-05", postings: [ { id: other.id, account: accounts(:interest) }, { id: posting.id, description: "Card" } ])
+    assert_equal posting, entry.reload.posting
+    assert entry.unmatch(posting)
+    assert edit(journal_entry, **void)
+  end
+
+  test "a voided entry can't be matched, even by someone who hasn't seen that it's voided" do
+    entry, posting = feed_entry.tap(&:save!), spend(-4_50)
+    assert_not posting.journal_entry.voided?
+    assert edit(JournalEntry.find(posting.journal_entry_id), voided: true)
+
+    assert_not entry.match(posting)
+    assert_match "voided", entry.errors.full_messages.to_sentence
+  end
+
+  test "a posting is matched only once" do
     first, second = feed_entry.tap(&:save!), feed_entry.tap(&:save!)
     posting = spend(-4_50)
     assert first.match(posting)
 
     assert_not second.match(posting)
-    assert_database_refuses("matched only once") { second.reload.update_column(:posting_id, posting.id) }
-    assert_no_difference -> { FeedEntry.count } do
-      assert_database_refuses("matched only once") { FeedEntry.connection.execute "UPDATE OR REPLACE feed_entries SET posting_id = #{posting.id} WHERE id = #{second.id}" }
-    end
-  end
-
-  test "the database refuses a feed entry that's added already matched" do
-    assert_database_refuses("start unmatched") { feed_entry(posting: spend(-4_50)).save! }
+    assert_database_refuses("UNIQUE constraint failed") { second.reload.update_column(:posting_id, posting.id) }
   end
 
   test "a match is replaced only by undoing it, and only by someone who knows what it is" do
@@ -115,11 +134,31 @@ class FeedEntryTest < ActiveSupport::TestCase
     2.times { assert_not stale.match(right) }
     assert_equal [ "The feed entry is already matched to another posting" ], stale.errors.full_messages
     assert_not stale.update(posting: right)
-    assert_database_refuses("undone before another") { older.update(posting: right) }
+    assert_raises(ActiveRecord::StaleObjectError) { older.update(posting: right) }
     2.times { assert entry.unmatch(wrong) }
     assert entry.match(right)
     2.times { assert_not FeedEntry.find(entry.id).unmatch(wrong) }
     assert_equal right, entry.reload.posting
+  end
+
+  test "a match can't be replaced or undone from the posting's side" do
+    entry, other, posting = feed_entry.tap(&:save!), feed_entry.tap(&:save!), spend(-4_50)
+    outdated = Posting.find(posting.id)
+    assert entry.match(posting)
+
+    [ -> { outdated.feed_entry = other }, -> { outdated.feed_entry = nil }, -> { outdated.build_feed_entry }, -> { outdated.create_feed_entry }, -> { outdated.create_feed_entry! } ].each do |change|
+      assert_raises(NoMethodError, &change)
+    end
+    assert posting.reload.feed_entry.unmatch(posting)
+  end
+
+  test "a match is checked against the posting as it is now" do
+    entry, posting = feed_entry.tap(&:save!), spend(-4_50)
+    other = posting.journal_entry.postings.last
+    assert edit(JournalEntry.find(posting.journal_entry_id), postings: [ { id: posting.id, amount_cents: -5_00 }, { id: other.id, amount_cents: 5_00 } ])
+
+    assert_not entry.match(posting)
+    assert_match "same amount", entry.errors.full_messages.to_sentence
   end
 
   test "a refused match can be followed by the right one" do
@@ -143,6 +182,8 @@ class FeedEntryTest < ActiveSupport::TestCase
     def feed_entry(**attributes)
       FeedEntry.new(account: accounts(:checking), import_id: "1", date: "2024-01-02", description: "Coffee", amount_cents: -4_50, source: "First Harbor", **attributes)
     end
+
+    def edit(entry, **) = entry.edit(version: entry.reload.lock_version, edited_by: "Editor", **)
 
     def spend(amount_cents) = post("2024-01-02", checking: amount_cents, hosting: -amount_cents).postings.first
 

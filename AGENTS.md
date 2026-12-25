@@ -29,7 +29,7 @@ Departures from Rails conventions need a compelling, demonstrated reason. When p
 - Use standard accounting terms: book, account, journal entry, posting, income statement, balance sheet. A balance is where an account stands on a date. Activity is its change over a period.
 - Money is integer cents. Never use floating point.
 - Accounting rules and calculations belong in the models. `bin/holocron` only presents them, and later interfaces should use the same models.
-- Before changing a table, read [Database requirements](README.md#database-requirements). Rails can silently drop existing SQLite triggers when it rebuilds a table.
+- Before changing a table, read [Database requirements](README.md#database-requirements).
 - When you change a protection, check that a test fails without it.
 
 Run `bin/ci` before you finish. It also applies pending migrations to your development database.

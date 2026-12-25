@@ -24,27 +24,36 @@ bin/holocron entries --book "My books" --account Hosting --from 2026-01-01 --to 
 bin/holocron income-statement --book "My books" --from 2026-01-01 --to 2026-12-31
 bin/holocron balance-sheet --book "My books" --as-of 2026-12-31
 bin/holocron post --book "My books" < entry.json
+bin/holocron edit --book "My books" < edit.json
 bin/holocron feed-entries --book "My books" --account Checking --from 2026-01-01
 bin/holocron import --book "My books" --account Checking < feed.json
 bin/holocron match --book "My books" --feed-entry 12 --posting 345
 bin/holocron unmatch --book "My books" --feed-entry 12 --posting 345
 ```
 
-Only `post` can change your books. `import` adds feed entries, and `match` and `unmatch` connect them to postings. To let an agent read and nothing else, set `HOLOCRON_READ_ONLY=1` where the agent can't unset it, or allow it only the other commands.
+Only `post` and `edit` can change your books. `import` adds feed entries, and `match` and `unmatch` connect them to postings. To let an agent read and nothing else, set `HOLOCRON_READ_ONLY=1` where the agent can't unset it, or allow it only the other commands.
 
 The reading commands open the database read-only. That needs a database in SQLite's WAL mode, which Rails sets the first time it opens one. For a backup in another mode, run `bin/rails runner Book.count` on it once first. That covers `bin/holocron` only. An agent that can run other programs could still open the database another way, so limit it to `bin/holocron`.
 
 ### Where entries come from
 
-Each entry an agent posts keeps the `source` of the information, the source's own id for it (`external_id`), the original line as the source wrote it (`source_record`), who recorded it (`recorded_by`) and, where the source doesn't make it plain, the reasoning (`notes`). Like the rest of a posted entry, these never change. `recorded_by` is what the agent says about itself, not proof.
+Each entry an agent posts keeps the `source` of the information, the source's own id for it (`external_id`), the original line as the source wrote it (`source_record`), who recorded it (`recorded_by`) and, where the source doesn't make it plain, the reasoning (`notes`). Except for `notes`, these can't be edited later. `recorded_by` is what the agent says about itself, not proof.
 
 ### Recording something twice
 
 - **The same id from the same source is always refused.** The database enforces this for every entry, however it's added.
-- **Running a `post` again is always refused,** with or without an id, because it matches the entry it made the first time. So after an interruption, run it again. Two agents posting at once are handled one after the other.
+- **Running a `post` again is refused** if the entry it made can still be recognized: by its id, by the same amount on the same date, or, once it's been edited, by its source record. So after an interruption, run it again. Two agents posting at once are handled one after the other.
+- **One case can be recorded twice:** an entry with no id and no source record, whose date or amounts were edited before the `post` was run again. Holocron doesn't keep the original, so look for the entry first.
 - **A likely duplicate is questioned.** `post` stops when an account already has the same amount on the same date, or within five days if it came from a different source. The agent can say they're different transactions by naming each existing entry in `distinct_from`. This is a prompt to check, not a rule of the ledger, and entries added from the Rails console skip it.
 
 None of this catches a payment recorded with a different amount, or one that the same source later gives a different date and id. Comparing the account with a bank statement does.
+
+### Correcting an entry
+
+A mistake is fixed in the entry that has it, so one purchase stays one entry. `edit` changes the date, description, notes or postings, and what the source reported stays as it was. An entry that shouldn't exist, such as a duplicate, is voided: it stays on record but counts for nothing, and can be brought back.
+
+- **Nobody overwrites an edit they haven't seen.** Each entry has a `version`, and an edit to an outdated one is refused.
+- **Earlier values aren't kept.** An entry shows who first recorded it, who edited it last and when. If the reason for a change matters, put it in the notes. A statement you've already given someone can change, with no record of what it said, so keep a copy.
 
 ### Feed entries
 
@@ -65,13 +74,14 @@ bin/rails runner 'puts FeedEntry.where(import_id: "IMPORT_ID").delete_all'
 
 ### Matching
 
-A match says that a feed entry and a posting are the same activity: what the bank reported, and how the books recorded it. The agent decides. Holocron doesn't suggest matches, but it refuses any where the account or the amount differs, the journal entry isn't posted, or either side is already matched. The dates can differ. Matching never changes a balance, a statement, a posting or what the source reported.
+A match says that a feed entry and a posting are the same activity: what the bank reported, and how the books recorded it. The agent decides. Holocron doesn't suggest matches, but it refuses any where the account or the amount differs, the journal entry is voided, or either side is already matched. The dates can differ. Matching never changes a balance, a statement, a posting or what the source reported.
 
 A match is a feed entry's `posting_id`, so whatever has no match is found by looking, not from a status. `entries --account Checking --unmatched` and `feed-entries --unmatched` list what's left on each side. `unmatch` needs the posting as well as the feed entry, so an agent can't undo a match that someone has changed since it looked.
 
 - **An unmatched posting isn't always a problem.** Opening balances, reversals, adjustments and anything older than the feed have nothing to match.
 - **A match can go out of date.** It covers what the source reported when it was imported. If the source changes the transaction later, such as when a tip is added, the match and the stored amount stay as they were. When the source gives ids, `import` refuses the new version as `changed` and shows the posting it's matched to. Without ids, the new version is stored as another feed entry, unmatched, beside the outdated one. Either way the agent should report it, and the books may need a correction.
-- **One feed entry matches one posting, for exactly the same amount.** One bank line that covers several postings can't be matched, nor can a lender's report of a whole payment when the books record only the principal. To correct an amount so that the bank's figure can still match, reverse the entry in full and post it again.
+- **A match holds until it's undone.** A matched posting's account and amount can't be edited, and its entry can't be voided. The entry's other postings can be corrected without touching the match.
+- **One feed entry matches one posting, for exactly the same amount.** One bank line that covers several postings can't be matched, nor can a lender's report of a whole payment when the books record only the principal. If the books have the wrong amount, edit the entry and then match it.
 
 Whatever an agent reads goes to the company that runs its model, unless the model runs on your own computer.
 
@@ -96,30 +106,36 @@ book.income_statement(Date.new(2026, 1, 1)..Date.new(2026, 12, 31)).net_income
 book.balance_sheet(Date.new(2026, 12, 31)).total_assets
 ```
 
+To correct an entry, say which version you're editing and who you are. Postings are the complete list, with ids for the ones you're keeping:
+
+```ruby
+entry = book.journal_entries.last
+entry.edit(version: entry.lock_version, edited_by: "Sam", notes: "Counted again", postings: [
+  { id: entry.postings.first.id, amount_cents: 5_100_00 },
+  { id: entry.postings.last.id,  amount_cents: -5_100_00 }
+])
+```
+
 Amounts are integer cents. In a posting, debits are positive and credits are negative. Balances, activity and statements use each account's normal side, so a loan you owe is a positive number.
 
 An account's kind is asset, liability, equity, revenue or expense, and can't change later. Its category is an optional label for grouping, such as "Cash and Bank".
 
 ## Rules the ledger keeps
 
-- **Entries balance.** An entry needs at least two postings that add up to zero. The model explains the problem, and the database refuses to mark an unbalanced entry as posted even if validations are skipped. Only posted entries count in balances and statements.
+- **Entries balance.** An entry needs at least two postings that add up to zero. The model checks this on every save, and postings are saved only with their entry. Voided entries don't count in balances and statements.
 - **Books stay separate.** Foreign keys that include the book stop an entry from using another book's account.
-- **Posted entries are permanent.** Creating an entry posts it, and database triggers then refuse any change, addition or deletion. To correct a mistake, post another entry that reverses or adjusts it. An account's kind can't change either, because that would rewrite past statements.
+- **Every edit is deliberate.** It names the editor and the version being edited. An entry's book, its source and who recorded it can't change. Neither can an account's kind, because that would rewrite past statements.
 - **Statements come from the ledger.** Nothing stores a balance. Books are never closed: the balance sheet works out retained and current-year earnings when you ask for it.
 
 Holocron assumes US dollars and a calendar fiscal year. It records what you post, so cash-basis books come from posting revenue and expenses when money moves. Opening balances are an ordinary entry against an equity account.
 
 ## Database requirements
 
-SQLite is Holocron's supported database, so your books are one file that you own. The models and the `CreateLedger` migration use portable Rails features. These parts depend on SQLite:
+SQLite is Holocron's supported database, so your books are one file that you own. The models keep the accounting rules. Foreign keys, unique indexes and checks in `db/schema.rb` back them up where they can: books stay separate, a source's id is used once, cents are whole, and a match has the same account and amount.
 
-- The `ProtectPostedEntries`, `AddProvenanceToJournalEntries`, `CreateFeedEntries` and `MatchFeedEntriesToPostings` migrations, which create the triggers. No portable constraint can compare postings with each other or refuse a change, so another database needs its own version that enforces the same rules.
-- `db/structure.sql`, which Rails generates for one database. It replaces `schema.rb`, which can't record triggers.
-- Recording one entry at a time. `post` looks for similar entries and then saves. SQLite lets one connection write at a time, and Rails takes that lock before the check, so two agents can't both record the same transaction. `import`, `match` and `unmatch` work the same way. A database that allows several writers would need to lock the book first.
+**Change your books only through Holocron.** The database can't tell whether an entry balances, so another program could unbalance one without anything noticing. SQLite also checks foreign keys only when a connection turns them on. Rails does; other tools may not.
 
-**When changing `accounts`, `journal_entries`, `postings` or `feed_entries`:** for some changes, such as `change_column` or adding a foreign key, Rails rebuilds the SQLite table and silently drops its triggers. Recreate them in the same migration. The tests fail if any go missing.
-
-The triggers can't stop someone who edits the database's structure or removes the triggers. SQLite also checks foreign keys only when a connection turns them on. Rails does; other tools may not.
+Recording depends on SQLite letting one connection write at a time. `post` looks for similar entries and then saves. Rails takes the write lock before the check, so two agents can't both record the same transaction. `edit`, `import`, `match` and `unmatch` work the same way. A database that allows several writers would need to lock the book first.
 
 ## Checking it against Wave
 
@@ -137,7 +153,7 @@ bin/rails "wave:import[My books,/path/to/exports/my-books/data-export/accounting
 bin/rails "wave:reconcile[My books,/path/to/exports/my-books]"
 ```
 
-Importing again skips transactions already in the book. It does not pick up later edits made to them in Wave.
+Importing again skips transactions already in the book. It does not pick up later edits made to them in Wave, or undo edits made in Holocron.
 
 The comparison doesn't split out cost of goods sold, or current and long-term liabilities. A book that uses them shows differences on Wave's lines for them, and on "Gross Profit" and "Total Operating Expenses" if it has cost of goods sold.
 

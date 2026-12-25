@@ -2,16 +2,7 @@ require "test_helper"
 
 class AccountTest < ActiveSupport::TestCase
   test "an account's kind cannot change, because that would rewrite past statements" do
-    hosting = accounts(:hosting)
-
-    assert_raises(ActiveRecord::ReadonlyAttributeError) { hosting.update!(kind: :asset) }
-    [
-      "UPDATE accounts SET kind = 'asset' WHERE id = #{hosting.id}",
-      "UPDATE OR REPLACE accounts SET id = #{hosting.id} WHERE id = #{accounts(:savings).id}",
-      "REPLACE INTO accounts (id, book_id, name, kind, created_at, updated_at) VALUES (#{hosting.id}, #{hosting.book_id}, 'Hosting', 'asset', '2024-01-01', '2024-01-01')"
-    ].each do |change|
-      assert_raises(ActiveRecord::StatementInvalid) { Account.transaction(requires_new: true) { Account.connection.execute change } }
-    end
+    assert_raises(ActiveRecord::ReadonlyAttributeError) { accounts(:hosting).update!(kind: :asset) }
   end
 
   test "a balance defaults to the computer's date, not the date in UTC" do

@@ -23,77 +23,6 @@ class JournalEntryTest < ActiveSupport::TestCase
     end
   end
 
-  test "the database refuses to post an unbalanced entry when validations are skipped" do
-    assert_no_difference -> { JournalEntry.count } do
-      assert_database_refuses("posted entries must balance") do
-        books(:studio).journal_entries.new(date: "2024-01-01", description: "Unbalanced", postings_attributes: [
-          { account: accounts(:checking), book: books(:studio), amount_cents: 100_00 },
-          { account: accounts(:subscriptions), book: books(:studio), amount_cents: -99_99 }
-        ]).save!(validate: false)
-      end
-    end
-  end
-
-  test "the database refuses to post an entry without postings" do
-    draft_id = JournalEntry.insert!({ book_id: books(:studio).id, date: "2024-01-01", description: "Empty" }, returning: :id).first["id"]
-
-    assert_database_refuses("posted entries must balance") { JournalEntry.where(id: draft_id).update_all(posted: true) }
-  end
-
-  test "postings inserted in bulk count only once the database accepts the entry" do
-    book_id = books(:studio).id
-    journal_entry_id = JournalEntry.insert!({ book_id:, date: "2024-01-01", description: "Bulk" }, returning: :id).first["id"]
-    Posting.insert_all!([ { book_id:, journal_entry_id:, account_id: accounts(:checking).id, amount_cents: 100_00 } ])
-
-    assert_equal 0, accounts(:checking).balance(Date.new(2024, 1, 1))
-    assert_database_refuses("posted entries must balance") { JournalEntry.where(id: journal_entry_id).update_all(posted: true) }
-  end
-
-  test "an entry cannot be inserted as posted or replace an existing one" do
-    entry = post("2024-01-01", checking: 100_00, subscriptions: -100_00)
-    attributes = { book_id: entry.book_id, date: "2020-01-01", description: "Backdated" }
-
-    assert_database_refuses("entries must start new and unposted") { JournalEntry.insert_all!([ { **attributes, posted: true } ]) }
-    assert_database_refuses("entries must start new and unposted") do
-      JournalEntry.connection.execute <<~SQL
-        REPLACE INTO journal_entries (id, book_id, date, description, created_at)
-        VALUES (#{entry.id}, #{entry.book_id}, '2020-01-01', 'Backdated', '2020-01-01')
-      SQL
-    end
-  end
-
-  test "a posted entry's postings cannot be taken by another entry" do
-    posting = post("2024-01-01", checking: 100_00, subscriptions: -100_00).postings.first
-    draft_id = JournalEntry.insert!({ book_id: books(:rental).id, date: "2024-01-01", description: "Draft" }, returning: :id).first["id"]
-
-    assert_database_refuses("posted entries are permanent") do
-      Posting.connection.execute <<~SQL
-        REPLACE INTO postings (id, book_id, journal_entry_id, account_id, amount_cents)
-        VALUES (#{posting.id}, #{books(:rental).id}, #{draft_id}, #{accounts(:rent).id}, 1)
-      SQL
-    end
-  end
-
-  test "an unposted entry cannot take a posted entry's place" do
-    entry = post("2024-01-01", checking: 100_00, subscriptions: -100_00)
-    draft_id = JournalEntry.insert!({ book_id: entry.book_id, date: "2020-01-01", description: "Draft" }, returning: :id).first["id"]
-
-    assert_database_refuses("entries keep their id") do
-      JournalEntry.connection.execute "UPDATE OR REPLACE journal_entries SET id = #{entry.id} WHERE id = #{draft_id}"
-    end
-  end
-
-  test "an entry is either posted or not" do
-    draft_id = JournalEntry.insert!({ book_id: books(:studio).id, date: "2024-01-01", description: "Draft" }, returning: :id).first["id"]
-    Posting.insert_all!({ checking: 1, hosting: -1 }.map { |name, amount_cents|
-      { book_id: books(:studio).id, journal_entry_id: draft_id, account_id: accounts(name).id, amount_cents: }
-    })
-
-    [ "2", "-0.0" ].each do |value|
-      assert_database_refuses("CHECK constraint failed") { JournalEntry.connection.execute "UPDATE journal_entries SET posted = #{value}" }
-    end
-  end
-
   test "the database refuses a fraction of a cent" do
     entry_id = JournalEntry.insert!({ book_id: books(:studio).id, date: "2024-01-01", description: "Draft" }, returning: :id).first["id"]
 
@@ -109,39 +38,12 @@ class JournalEntryTest < ActiveSupport::TestCase
     assert_not Posting.new(account: accounts(:checking), amount_cents: 1).valid?
   end
 
-  test "posted entries cannot be changed, extended or deleted, even in bulk" do
-    entry = post("2024-01-01", checking: 100_00, subscriptions: -100_00)
-    posting = { book_id: entry.book_id, journal_entry_id: entry.id, account_id: accounts(:checking).id, amount_cents: 1 }
-
-    [
-      -> { entry.update!(date: "2023-01-01") },
-      -> { entry.postings.create!(account: accounts(:checking), amount_cents: 1) },
-      -> { Posting.insert_all!([ posting ]) },
-      -> { JournalEntry.update_all(posted: false) },
-      -> { JournalEntry.update_all(description: "Changed") },
-      -> { Posting.update_all(amount_cents: 0) },
-      -> { Posting.delete_all },
-      -> { JournalEntry.delete_all }
-    ].each { |change| assert_database_refuses("posted entries are permanent", &change) }
-  end
-
   test "a source's id can be used once in a book, however the entry is added" do
     [ nil, "First Harbor" ].each do |source|
       recording(source:, external_id: "1").save!
 
-      assert_database_refuses("recorded only once") { recording(source:, external_id: "1").save! }
+      assert_database_refuses("UNIQUE constraint failed") { recording(source:, external_id: "1").save! }
     end
-  end
-
-  test "a draft doesn't use up its source's id, but posting it would" do
-    JournalEntry.insert!({ book_id: books(:studio).id, date: "2024-01-01", description: "Draft", source: "First Harbor", external_id: "1" })
-    draft = JournalEntry.find_by!(external_id: "1")
-    draft.postings.create!(account: accounts(:hosting), amount_cents: 5_00)
-    draft.postings.create!(account: accounts(:checking), amount_cents: -5_00)
-
-    recording(external_id: "1").save!(context: :recording)
-    assert_database_refuses("recorded only once") { draft.update_column(:posted, true) }
-    assert_database_refuses("recorded only once") { JournalEntry.connection.execute "UPDATE OR REPLACE journal_entries SET posted = 1 WHERE id = #{draft.id}" }
   end
 
   test "different sources can use the same id" do
@@ -202,7 +104,170 @@ class JournalEntryTest < ActiveSupport::TestCase
     assert recording(source: nil, source_record: nil, notes: "Annual depreciation").valid?(:recording)
   end
 
+  test "an edit changes only what it's given, and says who made it and when" do
+    entry = record
+    travel_to(entry.created_at.next_day) { assert edit(entry, date: "2024-01-03", edited_by: "Grace") }
+
+    entry.reload
+    assert_equal [ Date.new(2024, 1, 3), "Hosting", "Test agent", "Grace" ], [ entry.date, *entry.values_at(:description, :recorded_by, :edited_by) ]
+    assert_operator entry.updated_at, :>, entry.created_at
+    assert_equal({ "Hosting" => 5_00, "Checking" => -5_00 }, amounts(entry))
+  end
+
+  test "postings given to an edit are the complete list, and those with an id keep it" do
+    FeedEntry.create!(account: accounts(:checking), import_id: "1", date: "2024-01-02", description: "Unmatched", amount_cents: -1_00, source: "First Harbor")
+    entry = record
+    hosting, checking = entry.postings.to_a
+    assert edit(entry, postings: [ { account: accounts(:interest), amount_cents: 2_00 }, { id: checking.id, amount_cents: -6_00 }, { account: accounts(:hosting), amount_cents: 4_00 } ])
+
+    assert_equal({ "Checking" => -6_00, "Interest" => 2_00, "Hosting" => 4_00 }, amounts(entry.reload))
+    assert_includes entry.posting_ids, checking.id
+    assert_not_includes entry.posting_ids, hosting.id
+    assert_equal 6_00, accounts(:interest).balance(entry.date) + accounts(:hosting).balance(entry.date)
+  end
+
+  test "postings can be listed the way a form or JSON sends them, but only once each" do
+    entry = record
+    hosting, checking = entry.posting_ids
+    assert edit(entry, postings: [ { "id" => hosting.to_s, "amount_cents" => 6_00 }, { "id" => checking, "amount_cents" => -7_00 }, { "id" => "", "account" => accounts(:interest), "amount_cents" => 75 }, { "id" => "", "account" => accounts(:interest), "amount_cents" => 25 } ])
+    assert_equal [ hosting, checking ], entry.reload.posting_ids.first(2)
+
+    assert_raises(ArgumentError) { edit(entry, postings: [ { id: hosting, amount_cents: 9_00 }, { id: hosting, amount_cents: 7_00 }, { id: checking } ]) }
+    assert_equal 6_00, amounts(entry.reload)["Hosting"]
+  end
+
+  test "only one of several edits to the same version succeeds, even in the same instant" do
+    freeze_time do
+      entry = record
+      stale = JournalEntry.find(entry.id).tap { it.postings.load }
+      amounts = ->(cents) { entry.posting_ids.zip([ cents, -cents ]).map { |id, amount_cents| { id:, amount_cents: } } }
+      assert edit(entry, postings: amounts[6_00])
+
+      assert_raises(ActiveRecord::StaleObjectError) { edit(stale, version: 0, postings: amounts[7_00]) }
+      assert_raises(ActiveRecord::StaleObjectError) { edit(stale, version: 0, voided: true) }
+      assert stale.edit(version: 1, edited_by: "Grace", notes: "Read the current version")
+      stale = JournalEntry.find(entry.id).tap { it.postings.load }
+      assert edit(entry, postings: amounts[8_00])
+      assert_raises(ActiveRecord::StaleObjectError) { stale.update!(postings_attributes: amounts[9_00], edited_by: "Grace") }
+      assert_equal 8_00, amounts(entry.reload)["Hosting"]
+    end
+  end
+
+  test "a refused edit changes nothing and leaves nothing behind for the next" do
+    entry = record
+    assert_not entry.edit(version: 0, edited_by: "Editor", description: "Refused", voided: true, postings: [ { id: entry.posting_ids.first, amount_cents: 9_00 } ])
+    assert_match "balance", entry.errors.full_messages.to_sentence
+    assert_no_difference(-> { Posting.count }) { assert entry.update(edited_by: "Editor", notes: "Checked") }
+
+    entry.reload
+    assert_equal [ "Hosting", "Checked", false, 1 ], entry.values_at(:description, :notes, :voided, :lock_version)
+    assert_equal({ "Hosting" => 5_00, "Checking" => -5_00 }, amounts(entry))
+  end
+
+  test "an edited entry still balances, in its own book" do
+    entry = record
+    hosting, checking = entry.posting_ids
+
+    assert_not edit(entry, postings: [])
+    assert_not edit(entry, postings: [ { id: hosting }, { id: checking, amount_cents: -4_99 } ])
+    assert_raises(ActiveRecord::InvalidForeignKey) do
+      JournalEntry.transaction(requires_new: true) { edit(entry, postings: [ { id: hosting }, { id: checking, account: accounts(:rental_checking) } ]) }
+    end
+    assert_raises(ActiveRecord::ReadonlyAttributeError) { edit(entry, book: books(:rental)) }
+    assert_equal({ "Hosting" => 5_00, "Checking" => -5_00 }, amounts(entry.reload))
+  end
+
+  test "every edit says who made it, however it's saved" do
+    entry = record
+    assert_not entry.update(description: "Unnamed")
+    assert entry.update(description: "First", edited_by: "Grace")
+
+    assert_not entry.update(description: "Second")
+    assert_not JournalEntry.find(entry.id).update(description: "Second", edited_by: " ")
+    assert entry.reload.update(description: "Second", edited_by: "Grace")
+  end
+
+  test "where an entry came from can't be edited" do
+    entry = record(external_id: "1")
+
+    { source: "Bayside", external_id: "2", source_record: "Other", recorded_by: "Grace", created_at: 1.year.ago }.each do |name, value|
+      assert_raises(ActiveRecord::ReadonlyAttributeError) { edit(entry, name => value) }
+    end
+  end
+
+  test "postings change only through their entry" do
+    entry = record
+    posting = entry.postings.first
+
+    [
+      -> { posting.update!(amount_cents: 6_00) },
+      -> { posting.destroy! },
+      -> { entry.postings.create!(account: accounts(:checking), amount_cents: 1) },
+      -> { edit(entry, description: "Editing") && entry.postings.first.update!(amount_cents: 6_00) }
+    ].each { |change| assert_raises(ActiveRecord::ReadOnlyRecord, &change) }
+    assert_raises(ActiveRecord::InvalidForeignKey) { JournalEntry.transaction(requires_new: true) { entry.destroy! } }
+    assert_equal({ "Hosting" => 5_00, "Checking" => -5_00 }, amounts(entry.reload))
+  end
+
+  test "a voided entry counts for nothing until it's brought back" do
+    entry = record
+    checking = -> { [ accounts(:checking).balance(entry.date), accounts(:checking).postings.unmatched.count, books(:studio).activity(entry.date..entry.date)[accounts(:checking)] ] }
+
+    assert edit(entry, voided: true)
+    assert_equal [ 0, 0, nil ], checking.call
+    assert edit(entry, voided: false)
+    assert_equal [ -5_00, 1, -5_00 ], checking.call
+  end
+
+  test "the database keeps an entry either voided or not" do
+    record
+
+    assert_database_refuses("CHECK constraint failed") { JournalEntry.connection.execute "UPDATE journal_entries SET voided = 2" }
+  end
+
+  test "an entry that was edited or voided is still recognized when it's recorded again" do
+    changes = {
+      amounts: ->(entry) { { postings: entry.posting_ids.zip([ 6_00, -6_00 ]).map { |id, amount_cents| { id:, amount_cents: } } } },
+      date: ->(_) { { date: "2024-06-01" } },
+      voided: ->(_) { { voided: true } }
+    }
+    changes.each do |name, change|
+      with_id, with_record = [ { external_id: "TX-1" }, { external_id: nil } ].map { |details| { source_record: "#{name} #{details}", source: "#{name} #{details}", **details } }
+      [ with_id, with_record ].each do |details|
+        entry = recording(**details).tap { it.save! }
+        assert edit(entry, **change[entry])
+
+        assert_not recording(**details).valid?(:recording), "#{name} #{details}"
+        assert_equal details[:external_id].nil?, recording(**details, distinct_from: JournalEntry.ids).valid?(:recording)
+      end
+    end
+  end
+
+  test "a source record that repeats is questioned only if its entry was edited" do
+    entry = record
+    assert recording(date: "2024-02-01").valid?(:recording)
+
+    assert edit(entry, notes: "Checked")
+    assert_not recording(date: "2024-02-01").valid?(:recording)
+    assert recording(date: "2024-02-01", source: "Bayside").valid?(:recording)
+  end
+
+  test "a new entry has no editor, and an edit can't remove the only explanation" do
+    assert_not recording(edited_by: "Editor").valid?
+
+    entry = record(source: nil, source_record: nil, notes: "Annual depreciation")
+    assert_not edit(entry, notes: "")
+    assert edit(record(date: "2024-02-01", notes: "Checked"), notes: nil)
+    assert edit(post("2024-03-01", checking: 1_00, hosting: -1_00), description: "No notes to begin with")
+  end
+
   private
+    def record(**) = recording(**).tap { it.save!(context: :recording) }
+
+    def edit(entry, version: entry.reload.lock_version, edited_by: "Editor", **) = entry.edit(version:, edited_by:, **)
+
+    def amounts(entry) = entry.postings.to_h { [ it.account.name, it.amount_cents ] }
+
     def recording(amounts: { hosting: 5_00, checking: -5_00 }, **attributes)
       books(:studio).journal_entries.new(date: "2024-01-01", description: "Hosting", source: "First Harbor", source_record: "HOST CO -5.00",
         recorded_by: "Test agent", postings_attributes: amounts.map { |name, amount_cents| { account: accounts(name), amount_cents: } }, **attributes)

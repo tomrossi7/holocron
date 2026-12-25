@@ -10,17 +10,18 @@ class CommandLine
     "income-statement" => "--book BOOK --from DATE --to DATE",
     "balance-sheet" => "--book BOOK [--as-of DATE]",
     "post" => "--book BOOK < entry.json",
+    "edit" => "--book BOOK < edit.json",
     "feed-entries" => "--book BOOK [--from DATE] [--to DATE] [--account ACCOUNT] [--unmatched] [--search TEXT] [--id ID] [--metadata] [--limit N] [--offset N]",
     "import" => "--book BOOK --account ACCOUNT < feed.json",
     "match" => "--book BOOK --feed-entry ID --posting ID",
     "unmatch" => "--book BOOK --feed-entry ID --posting ID"
   }
 
-  WRITES = %w[ post import match unmatch ]
+  WRITES = %w[ post edit import match unmatch ]
 
   HELP = <<~TEXT
-    Holocron: double-entry accounting books. Output is JSON. Only post, import,
-    match and unmatch change anything.
+    Holocron: double-entry accounting books. Output is JSON. Only post, edit,
+    import, match and unmatch change anything.
 
     #{USAGE.map { |command, options| "  bin/holocron #{command} #{options}".rstrip }.join("\n")}
 
@@ -37,12 +38,14 @@ class CommandLine
                       the totals run from the book's first entry. If next_offset isn't null,
                       pass it as --offset for the next page. Add --unmatched to --account for
                       only the entries with an unmatched posting in that account. The totals
-                      then count only the unmatched postings.
+                      then count only the unmatched postings. Voided entries appear only
+                      with --id, marked voided, and never count in totals.
     income-statement  Revenue, expenses and net income for a period, largest first.
     balance-sheet     Assets, liabilities, equity and their totals as of a date.
                       Both statements leave out accounts whose amount is zero.
-    post              Record one journal entry, read as JSON from standard input. Entries are
-                      permanent. See below.
+    post              Record one journal entry, read as JSON from standard input. See below.
+    edit              Correct or void a journal entry, read as JSON from standard input. See
+                      below.
     feed-entries      What banks and other sources reported, oldest first, whether or not
                       it's in the books. These never count in balances or statements. With
                       --account, also gives total money in and out over every one found.
@@ -96,10 +99,41 @@ class CommandLine
     puts the same amount in the same account as an existing one on the same date, or within
     5 days if the source is different, and shows what it found. If you've checked that
     those are different transactions, add "distinct_from": [their entry ids].
-    If you don't know whether a post succeeded, send it again: it can't be recorded twice.
-    To correct an entry, post another that moves the amount to the right account. Leave out
-    external_id, and name the entry you're correcting in notes. Date it like the original,
-    unless reports for that period are already final.
+    If you don't know whether a post succeeded, send it again. It's refused if it was already
+    recorded, even if that entry has since been edited or voided. The exception is an entry with
+    no external_id or source_record whose date or amounts were edited. Holocron can't recognize
+    that one, so look for it with entries first.
+
+    Correcting an entry:
+
+      echo '{ "id": 87, "version": 0, "edited_by": "Your name, and model if you are an AI",
+        "notes": "Split from the March invoice. Parking was 60.00, not 50.00.",
+        "postings": [ { "id": 201, "account": "Rent", "debit": "1190.00" },
+                      { "id": 202, "account": "Parking", "debit": "60.00" },
+                      { "id": 203, "account": "Checking", "credit": "1250.00" } ] }' |
+        bin/holocron edit --book "Example Co"
+
+    Fix a mistake in the entry that has it. Don't post a reversing or adjusting entry for it: one
+    transaction stays one entry.
+    id, version    From entries. If the entry has changed since that version, the edit is refused
+                   and you get the current one. Look at it before you edit again. If you don't
+                   know whether an edit succeeded, look at the entry.
+    edited_by      Required every time. The entry names only its latest editor.
+    What to change: any of date, description, notes, postings and voided. Whatever you leave out
+                   stays as it is. Earlier values aren't kept, so if a reader will need to know
+                   what changed or why, say so in notes. notes replaces the old text.
+    postings       The complete list, as the entry should read. Keep each posting's id. One
+                   without an id is added, and any you leave out is removed. A kept posting's
+                   description stays unless you send another.
+    voided         true for an entry that shouldn't exist, such as a duplicate. It stays on
+                   record but counts for nothing. false brings it back.
+    A posting that's matched to a feed entry keeps its id, account and amount, so its other
+    side can be corrected without touching the match. To change the matched posting itself, or
+    to void the entry, unmatch it first.
+    source, external_id, source_record and recorded_by say where the entry came from, and can't
+    be edited.
+    An edit changes past statements that include the entry. If one has already been given to
+    someone, say so in your report.
 
     Importing feed entries:
 
@@ -156,8 +190,7 @@ class CommandLine
     gives the posting's id.
     An unmatched posting isn't always a problem. Opening balances, reversals, adjustments and
     anything from before the feed began have nothing to match.
-    To correct the amount of an entry in an account with a feed, post one that reverses it in
-    full and another that's right. The feed entry can match the new one, but not a difference.
+    If the books have the wrong amount for a feed entry, edit the entry, then match it.
 
     A match says the books agree with what the source reported when it was imported. If the
     source changes a transaction later, the match stays and is out of date. import shows that
@@ -168,6 +201,7 @@ class CommandLine
   TEXT
 
   TEXT_FIELDS = %w[ date description source external_id source_record recorded_by notes ]
+  EDIT_TEXT_FIELDS = %w[ date description notes edited_by ]
   FEED_TEXT_FIELDS = %w[ date description external_id ]
 
   PROBLEM_HELP = {
@@ -235,6 +269,7 @@ class CommandLine
       when "income-statement" then income_statement
       when "balance-sheet" then balance_sheet
       when "post" then post
+      when "edit" then edit
       when "feed-entries" then feed_entries
       when "import" then import
       when "match", "unmatch" then change_match(command)
@@ -289,7 +324,7 @@ class CommandLine
       { books: Book.order(:name).map { |book|
         entries = book.journal_entries.posted
         { **reference(book), entries: entries.count, first_entry: entries.minimum(:date), last_entry: entries.maximum(:date),
-          sources: [ entries, book.feed_entries ].flat_map { it.distinct.pluck(:source) }.compact.uniq.sort }
+          sources: [ book.journal_entries, book.feed_entries ].flat_map { it.distinct.pluck(:source) }.compact.uniq.sort }
       } }
     end
 
@@ -303,8 +338,7 @@ class CommandLine
     end
 
     def entries
-      entries = book.journal_entries.posted
-      entries = entries.where(id: @options[:id]) if @options[:id]
+      entries = @options[:id] ? book.journal_entries.where(id: @options[:id]) : book.journal_entries.posted
       entries = entries.where(date: @options[:from]..@options[:to]) if @options[:from] || @options[:to]
       entries = entries.search(@options[:search]) if @options[:search]
 
@@ -314,7 +348,7 @@ class CommandLine
         account = @options[:unmatched] ? account_with_feed : find(book.accounts, @options[:account])
         postings = @options[:unmatched] ? account.postings.unmatched : account.postings
         entries = entries.where(id: postings.select(:journal_entry_id))
-        postings = postings.where(journal_entry: entries)
+        postings = postings.where(journal_entry: entries.posted)
         totals = { account: { **reference(account), kind: account.kind,
           total_debits: money(postings.debits.sum(:amount_cents)), total_credits: money(-postings.credits.sum(:amount_cents)),
           net_activity: money(account.on_normal_side(postings.sum(:amount_cents))) } }
@@ -334,8 +368,9 @@ class CommandLine
     def offset = @options.fetch(:offset, 0)
 
     def entry(entry)
-      { id: entry.id, date: entry.date, description: entry.description, notes: entry.notes,
+      { id: entry.id, version: entry.lock_version, voided: (true if entry.voided?), date: entry.date, description: entry.description, notes: entry.notes,
         **entry.slice(:source, :external_id, :source_record, :recorded_by).symbolize_keys,
+        edited_by: entry.edited_by, edited_at: (entry.updated_at if entry.edited_by),
         postings: entry.postings.sort_by(&:id).map { posting(it) } }.compact
     end
 
@@ -369,9 +404,56 @@ class CommandLine
       ensure_writable "post"
 
       entry = book.journal_entries.new(submission)
-      return respond(posted: entry(entry)) if entry.save(context: :recording)
+      JournalEntry.transaction do
+        next respond(posted: entry(entry)) if entry.save(context: :recording)
 
-      raise Error.new("Nothing was posted. #{entry.errors.full_messages.to_sentence}.", **conflicts(entry))
+        raise Error.new("Nothing was posted. #{entry.errors.full_messages.to_sentence}.", **conflicts(entry))
+      end
+    end
+
+    # The transaction takes SQLite's write lock first, so a refusal shows what the edit ran into.
+    def edit
+      ensure_writable "edit"
+      changes = edit_submission
+      id, version = changes.delete(:id), changes.delete(:version)
+
+      JournalEntry.transaction do
+        entry = book.journal_entries.find_by(id:) || raise(Error.new("No journal entry in this book has the id #{id}"))
+        next respond(edited: entry(entry)) if entry.edit(version:, **changes)
+
+        raise Error.new("Nothing was changed. #{entry.errors.full_messages.to_sentence}.", entry: entry(entry))
+      rescue ActiveRecord::StaleObjectError
+        raise Error.new("Nothing was changed. The entry is at version #{entry.lock_version}, not #{version}.", entry: entry(entry),
+          help: "It was edited after you read it, or your own edit already succeeded. If it still needs correcting, edit version #{entry.lock_version}.")
+      rescue ActiveRecord::RecordNotFound
+        raise Error.new("Nothing was changed. A posting's id must be one of this entry's. Leave the id out to add a posting.", entry: entry(entry))
+      end
+    end
+
+    def edit_submission
+      fields = object(read_json("the edit"), "the edit", %w[ id version ] + EDIT_TEXT_FIELDS + %w[ postings voided ])
+      EDIT_TEXT_FIELDS.each { text(it, fields[it]) }
+      raise Error.new("id and version must be whole numbers, as entries shows them") unless fields.values_at("id", "version").all?(Integer)
+      raise Error.new("voided must be true or false") unless fields.fetch("voided", false).in?([ true, false ])
+      raise Error.new("Say what to change: date, description, notes, postings or voided") if fields.except("id", "version", "edited_by").empty?
+
+      fields["date"] = date(fields["date"].to_s) if fields.key?("date")
+      fields["postings"] = edited_postings(fields["postings"]) if fields.key?("postings")
+      fields.symbolize_keys
+    rescue OptionParser::InvalidArgument => error
+      raise Error.new("Can't read the edit: #{error.message}")
+    end
+
+    def edited_postings(postings)
+      raise Error.new("postings must be a list") unless postings.is_a?(Array)
+
+      postings.map { |fields|
+        attributes = posting_attributes(object(fields, "a posting", %w[ id account debit credit description ]).except("id"))
+        next attributes if fields["id"].nil?
+        raise Error.new("A posting's id must be a whole number, as entries shows it", posting: fields) unless fields["id"].is_a?(Integer)
+
+        { id: fields["id"], **attributes }
+      }.tap { |kept| raise Error.new("Each posting's id can appear only once") if kept.filter_map { it[:id] }.uniq! }
     end
 
     def ensure_writable(command)
@@ -409,7 +491,7 @@ class CommandLine
       object(fields, "a posting", %w[ account debit credit description ])
       raise Error.new("Each posting needs either a debit or a credit", posting: fields) unless fields.key?("debit") ^ fields.key?("credit")
 
-      { account: find(book.accounts, text("account", fields["account"].to_s)), description: text("a posting's description", fields["description"]),
+      { account: find(book.accounts, text("account", fields["account"].to_s)), **fields.slice("description").symbolize_keys.each_value { text("a posting's description", it) },
         amount_cents: fields.key?("debit") ? cents(fields["debit"], posting: fields) : -cents(fields["credit"], posting: fields) }
     end
 
@@ -436,11 +518,13 @@ class CommandLine
     # What the entry collided with, so the agent can compare them.
     def conflicts(entry)
       if entry.errors.of_kind?(:external_id, :taken)
-        { recorded_as: entry(book.journal_entries.posted.find_by!(entry.slice(:source, :external_id))) }
+        { recorded_as: entry(book.journal_entries.find_by!(entry.slice(:source, :external_id))),
+          help: "To correct it, or to bring it back if it's voided, use edit" }
       elsif entry.errors.of_kind?(:base, :similar)
         similar = entry.similar_entries.order(:date, :id).preload(postings: [ :account, :feed_entry ]).to_a
         { similar_entries: similar.map { entry(it) },
-          help: "If all of these are different transactions, post again with distinct_from: #{similar.map(&:id).sort}" }
+          help: "If one of these is this transaction, it's already recorded, even if it was edited or voided since. Use edit if it needs correcting. " \
+            "If all of them are different transactions, post again with distinct_from: #{similar.map(&:id).sort}" }
       else
         {}
       end
@@ -535,7 +619,7 @@ class CommandLine
 
       FeedEntry.transaction do
         feed_entry = book.feed_entries.find_by(id: @options[:"feed-entry"]) || raise(Error.new("No feed entry in this book has the id #{@options[:"feed-entry"]}"))
-        posting = book.postings.where(journal_entry: JournalEntry.posted).find_by(id: @options[:posting]) ||
+        posting = book.postings.find_by(id: @options[:posting]) ||
           raise(Error.new("No posting in this book has the id #{@options[:posting]}. A posting's id isn't its entry's id"))
         done = command == "match" ? feed_entry.match(posting) : feed_entry.unmatch(posting)
         records = { feed_entry: feed_entry(feed_entry), entry: entry(posting.journal_entry) }

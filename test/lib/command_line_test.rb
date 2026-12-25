@@ -118,13 +118,23 @@ class CommandLineTest < ActiveSupport::TestCase
     ENV["TZ"] = original
   end
 
-  test "drafts are never reported" do
-    draft_id = JournalEntry.insert!({ book_id: books(:rental).id, date: "2024-01-01", description: "Draft" }, returning: :id).first["id"]
-    Posting.insert_all!([ { book_id: books(:rental).id, journal_entry_id: draft_id, account_id: accounts(:rent).id, amount_cents: 100 } ])
+  test "a voided entry is shown only by its id, and never counted" do
+    entry = post("2026-01-01", checking: 9_00, hosting: -9_00)
+    edit("id" => entry.id, "version" => 0, "edited_by" => "Test agent", "voided" => true)
 
-    assert_equal 0, holocron("entries", "--book", "Rental")["matching_entries"]
-    assert_equal 0, holocron("entries", "--book", "Rental", "--id", draft_id.to_s)["matching_entries"]
-    assert_equal "0.00", holocron("entries", "--book", "Rental", "--account", "Rent")["account"]["net_activity"]
+    account = [ "entries", "--book", "Studio", "--account", "Checking", "--from", "2026-01-01" ]
+    [ account, [ *account, "--unmatched" ], [ *account, "--id", entry.id.to_s ] ].each { assert_equal "0.00", holocron(*it)["account"]["net_activity"] }
+    assert_equal [ 0, 0 ], [ account, [ *account, "--unmatched" ] ].map { holocron(*it)["matching_entries"] }
+    assert holocron("entries", "--book", "Studio", "--id", entry.id.to_s)["entries"].sole["voided"]
+    assert_equal [ 6, "2025-01-10" ], holocron("books")["books"].last.values_at("entries", "last_entry")
+    assert_equal "2025-01-10", holocron("accounts", "--book", "Studio")["book"]["last_entry"]
+  end
+
+  test "a voided entry's source is still listed, because its ids are still used" do
+    posted = holocron("post", "--book", "Studio", input: SUBMISSION)["posted"]
+    edit(**posted.slice("id", "version"), "edited_by" => "Test agent", "voided" => true)
+
+    assert_equal [ "First Harbor" ], holocron("books")["books"].last["sources"]
   end
 
   test "one command line can answer for one book after another" do
@@ -193,7 +203,7 @@ class CommandLineTest < ActiveSupport::TestCase
   test "a posted entry reads back with everything that was recorded" do
     posted = holocron("post", "--book", "Studio", input: SUBMISSION)["posted"]
 
-    assert_equal SUBMISSION, posted.except("id").merge("postings" => posted["postings"].map { it.except("id") })
+    assert_equal SUBMISSION, posted.except("id", "version").merge("postings" => posted["postings"].map { it.except("id") })
     assert_equal posted, holocron("entries", "--book", "Studio", "--id", posted["id"].to_s)["entries"].sole
     assert_equal [ "First Harbor" ], holocron("books")["books"].last["sources"]
   end
@@ -205,7 +215,6 @@ class CommandLineTest < ActiveSupport::TestCase
   end
 
   test "a repeated post shows the entry that already exists" do
-    JournalEntry.insert!({ book_id: books(:studio).id, date: "2025-03-04", description: "Draft", **SUBMISSION.slice("source", "external_id").symbolize_keys })
     posted = holocron("post", "--book", "Studio", input: SUBMISSION)["posted"]
     without_id = SUBMISSION.except("external_id")
 
@@ -237,10 +246,63 @@ class CommandLineTest < ActiveSupport::TestCase
     assert_match "UTF-8", error("post", "--book", "Studio", input: "{\"notes\":\"\xE9\"}")["error"]
   end
 
+  test "an edit reads back, and an outdated one shows the current entry" do
+    posted = holocron("post", "--book", "Studio", input: SUBMISSION)["posted"]
+    hosting, checking = posted["postings"]
+    change = { **posted.slice("id", "version"), "edited_by" => "Editor", "notes" => "Interest is 2.50 of it",
+      "postings" => [ { **hosting, "debit" => "10.00" }, checking.except("description"), { "id" => nil, "account" => "Interest", "debit" => "2.50" } ] }
+    edited = edit(change)
+
+    assert_equal [ 1, "Editor", *SUBMISSION.values_at("date", "source_record", "recorded_by") ], edited.values_at("version", "edited_by", "date", "source_record", "recorded_by")
+    assert_equal [ { **hosting, "debit" => "10.00" }, checking ], edited["postings"].first(2)
+    assert_equal edited, holocron("entries", "--book", "Studio", "--id", posted["id"].to_s)["entries"].sole
+
+    refused = error("edit", "--book", "Studio", input: change)
+    assert_match "at version 1, not 0", refused["error"]
+    assert_equal edited, refused["entry"]
+    assert_equal edited, error("post", "--book", "Studio", input: SUBMISSION)["recorded_as"]
+    assert_match "No journal entry in this book", error("edit", "--book", "Rental", input: change.except("postings"))["error"]
+  end
+
+  test "mistakes in an edit are explained, and nothing changes" do
+    entry = post("2025-03-04", hosting: 4_50, checking: -4_50)
+    hosting, checking = holocron("entries", "--book", "Studio", "--id", entry.id.to_s)["entries"].sole["postings"]
+    other = JournalEntry.first.posting_ids.first
+    {
+      { "postings" => [ hosting, { **checking, "credit" => "4.00" } ] } => "Postings must balance",
+      { "postings" => [ hosting, { **checking, "id" => hosting["id"] } ] } => "only once",
+      { "postings" => [ hosting, { **checking, "id" => other } ] } => "one of this entry's",
+      { "postings" => [ hosting, { **checking, "id" => "7" } ] } => "whole number",
+      { "description" => " " } => "Description can't be blank",
+      { "date" => nil } => "YYYY-MM-DD",
+      { "voided" => "yes" } => "true or false",
+      { "voided" => true, "edited_by" => nil } => "Edited by can't be blank",
+      { "voided" => true, "version" => nil } => "whole numbers",
+      { "source" => "Bayside" } => "Unknown field in the edit: source",
+      {} => "Say what to change"
+    }.each do |change, message|
+      assert_no_changes(-> { [ entry.reload.attributes, entry.postings.map(&:attributes) ] }) do
+        assert_match message, error("edit", "--book", "Studio", input: { "id" => entry.id, "version" => 0, "edited_by" => "Editor", **change })["error"]
+      end
+    end
+  end
+
+  test "agents editing the same version at once don't undo each other" do
+    with_copied_database do |database|
+      posted = JSON.parse(run_executable("post", "--book", "Studio", database:, stdin_data: SUBMISSION.to_json).first)["posted"]
+      results = 4.times.map { |number|
+        Thread.new { run_executable("edit", "--book", "Studio", database:, stdin_data: { **posted.slice("id", "version"), "edited_by" => "Agent #{number}", "notes" => "Note #{number}" }.to_json) }
+      }.map(&:value)
+
+      won, refused = results.partition { |_, _, status| status.success? }
+      assert_equal [ JSON.parse(won.sole.first)["edited"] ], refused.map { |_, errors, _| JSON.parse(errors)["entry"] }.uniq
+    end
+  end
+
   test "writing can be turned off" do
     with_copied_database do |database|
       pair = [ "--book", "Studio", "--feed-entry", "1", "--posting", "1" ]
-      { [ "post", "--book", "Studio" ] => SUBMISSION, [ "import", "--book", "Studio", "--account", "Checking" ] => BATCH, [ "match", *pair ] => nil, [ "unmatch", *pair ] => nil }.each do |arguments, input|
+      { [ "post", "--book", "Studio" ] => SUBMISSION, [ "edit", "--book", "Studio" ] => { "id" => 1 }, [ "import", "--book", "Studio", "--account", "Checking" ] => BATCH, [ "match", *pair ] => nil, [ "unmatch", *pair ] => nil }.each do |arguments, input|
         _, errors, status = run_executable(*arguments, database:, stdin_data: input.to_json, environment: { "HOLOCRON_READ_ONLY" => "1" })
 
         assert_equal 1, status.exitstatus
@@ -394,9 +456,7 @@ class CommandLineTest < ActiveSupport::TestCase
 
     assert_match "exactly the same amount", refused["error"]
     assert_equal [ coffee.id, wrong.journal_entry_id ], [ refused["feed_entry"]["id"], refused["entry"]["id"] ]
-    draft_id = JournalEntry.insert!({ book_id: books(:studio).id, date: "2025-03-05", description: "Draft" }, returning: :id).first["id"]
-    draft = Posting.create!(journal_entry_id: draft_id, account: accounts(:checking), amount_cents: 20_00)
-    assert_match "No posting", error("match", "--book", "Studio", "--feed-entry", payment.id.to_s, "--posting", draft.id.to_s)["error"]
+    assert_match "No posting", error("match", "--book", "Studio", "--feed-entry", payment.id.to_s, "--posting", "0")["error"]
     assert_match "No feed entry", error("match", "--book", "Rental", "--feed-entry", payment.id.to_s, "--posting", wrong.id.to_s)["error"]
     assert_match "needs --account", error("entries", "--book", "Studio", "--unmatched")["error"]
     assert_match "asset or a liability", error("entries", "--book", "Studio", "--unmatched", "--account", "Hosting")["error"]
@@ -457,6 +517,8 @@ class CommandLineTest < ActiveSupport::TestCase
         { "date" => "2025-03-05", "description" => "Payment", "money_in" => "20.00" }
       ]
     }
+
+    def edit(change) = holocron("edit", "--book", "Studio", input: change)["edited"]
 
     def import(batch, account: "Checking") = holocron("import", "--book", "Studio", "--account", account, input: batch)
 
