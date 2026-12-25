@@ -44,7 +44,9 @@ An agent should be able to pick up where another left off.
 
 A household, a small business and a larger company share the same accounting fundamentals.
 
-Embrace those fundamentals. Let the way we interact with them reflect our individual circumstances.
+Use established accounting concepts and terminology throughout the domain. Let agents and interfaces translate those concepts into language familiar to the people using them.
+
+Nobody should need to learn accounting to use Holocron.
 
 ### 7. Stay small.
 
