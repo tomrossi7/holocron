@@ -25,6 +25,13 @@ class FeedImport
     problems.none?
   end
 
+  def already_stored_count = entries.size - added.size
+
+  def totals
+    money_in, money_out = entries.map(&:amount_cents).partition(&:positive?)
+    { money_in: money_in.sum, money_out: -money_out.sum }
+  end
+
   private
     def problem(kind, entry, **details)
       @indexes ||= entries.each_with_index.to_h

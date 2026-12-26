@@ -264,17 +264,10 @@ class JournalEntryTest < ActiveSupport::TestCase
   private
     def record(**) = recording(**).tap { it.save!(context: :recording) }
 
-    def edit(entry, version: entry.reload.lock_version, edited_by: "Editor", **) = entry.edit(version:, edited_by:, **)
-
     def amounts(entry) = entry.postings.to_h { [ it.account.name, it.amount_cents ] }
 
     def recording(amounts: { hosting: 5_00, checking: -5_00 }, **attributes)
       books(:studio).journal_entries.new(date: "2024-01-01", description: "Hosting", source: "First Harbor", source_record: "HOST CO -5.00",
         recorded_by: "Test agent", postings_attributes: amounts.map { |name, amount_cents| { account: accounts(name), amount_cents: } }, **attributes)
-    end
-
-    def assert_database_refuses(message, &change)
-      error = assert_raises(ActiveRecord::StatementInvalid) { JournalEntry.transaction(requires_new: true) { change.call } }
-      assert_match message, error.message
     end
 end

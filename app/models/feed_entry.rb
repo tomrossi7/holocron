@@ -26,6 +26,10 @@ class FeedEntry < ApplicationRecord
   scope :unmatched, -> { where(posting_id: nil) }
   scope :search, ->(text) { where(arel_table[:description].matches("%#{sanitize_sql_like(text)}%", "\\")) }
 
+  def self.totals
+    { money_in: money_in.sum(:amount_cents), money_out: -money_out.sum(:amount_cents) }
+  end
+
   # Records that a posting is how the books account for this. Repeating a match changes nothing.
   def match(posting) = with_lock { update(posting: posting.reload) }.tap { |matched| restore_attributes unless matched }
 

@@ -10,8 +10,8 @@ class JournalEntry < ApplicationRecord
 
   validates :date, :description, presence: true
   validate :postings_balance
-  # Not on: :update, which saving with the :recording context would skip.
-  validate :reconciliations_still_hold, if: :persisted?
+  # The :recording context skips validations scoped to :update.
+  validate :reconciliations_still_hold, :matches_still_hold, if: :persisted?
 
   validates :edited_by, absence: true, on: :create
 
@@ -20,8 +20,6 @@ class JournalEntry < ApplicationRecord
     validates :notes, presence: { message: "must explain an entry that has no source_record" }, if: :notes_was, unless: :source_record
     validate :every_edit_names_its_editor
   end
-  # Not on: :update, which saving with the :recording context would skip.
-  validate :matches_still_hold, if: :persisted?
 
   # Ids of similar entries that whoever is recording this one says are different transactions.
   attribute :distinct_from, default: -> { [] }
@@ -100,9 +98,8 @@ class JournalEntry < ApplicationRecord
     # has to be loaded.
     def reconciliations_still_hold
       Posting.where(journal_entry: self).where.associated(:reconciliation).preload(:reconciliation).each do |attached|
-        reconciliation, posting = attached.reconciliation, postings.find { it.id == attached.id }
-        undone = voided? || (posting && (posting.marked_for_destruction? || posting.account_id_changed? || posting.amount_cents_changed?))
-        errors.add(:base, "Posting #{attached.id} is in reconciliation #{reconciliation.id}, so keep its id, account and amount, or detach it first") if undone
+        reconciliation = attached.reconciliation
+        errors.add(:base, "Posting #{attached.id} is in reconciliation #{reconciliation.id}, so keep its id, account and amount, or detach it first") if posting_altered?(attached.id)
         errors.add(:date, "can't be after #{reconciliation.date}, because posting #{attached.id} is in reconciliation #{reconciliation.id}. Detach it first") if date&.after?(reconciliation.date)
       end
     end
@@ -114,11 +111,17 @@ class JournalEntry < ApplicationRecord
     # Finds matches by entry, because not every posting has to be loaded.
     def matches_still_hold
       FeedEntry.where(posting_id: Posting.where(journal_entry: self).select(:id)).each do |feed_entry|
-        posting = postings.find { it.id == feed_entry.posting_id }
-        next unless voided? || (posting && (posting.marked_for_destruction? || posting.account_id_changed? || posting.amount_cents_changed?))
+        next unless posting_altered?(feed_entry.posting_id)
 
         errors.add(:base, "Posting #{feed_entry.posting_id} is matched to feed entry #{feed_entry.id}, so keep its id, account and amount, or unmatch it first")
       end
+    end
+
+    def posting_altered?(id)
+      return true if voided?
+
+      posting = postings.find { it.id == id }
+      posting && (posting.marked_for_destruction? || posting.account_id_changed? || posting.amount_cents_changed?)
     end
 
     def save_with_postings

@@ -307,7 +307,8 @@ class CommandLine
 
   # Returns the exit status.
   def run(arguments)
-    @output.puts ActiveRecord::Base.while_preventing_writes(!self.class.writes?(arguments)) { answer(*arguments) }
+    @writable = self.class.writes?(arguments)
+    @output.puts ActiveRecord::Base.while_preventing_writes(!@writable) { answer(*arguments) }
     0
   rescue Error => error
     @errors.puts({ error: error.message, **error.details }.to_json)
@@ -331,6 +332,8 @@ class CommandLine
       return HELP if @options[:help]
 
       @book = find(Book, @options[:book]) if @options[:book]
+      raise Error.new("#{command} is turned off here, because HOLOCRON_READ_ONLY is set") if command.in?(WRITES) && !@writable
+
       report(command).to_json
     end
 
@@ -433,10 +436,8 @@ class CommandLine
         postings = postings.unreconciled if @options[:unreconciled]
         postings = postings.unmatched if @options[:unmatched]
         entries = entries.where(id: postings.select(:journal_entry_id))
-        postings = postings.where(journal_entry: entries.posted)
-        totals = { account: { **reference(account), kind: account.kind,
-          total_debits: money(postings.debits.sum(:amount_cents)), total_credits: money(-postings.credits.sum(:amount_cents)),
-          net_activity: money(account.on_normal_side(postings.sum(:amount_cents))) } }
+        amounts = account.posting_totals(entries, postings:)
+        totals = { account: { **reference(account), kind: account.kind, **amounts.transform_values { money(it) } } }
       end
 
       totals[:reconciliation] = { id: reconciliation.id, version: reconciliation.lock_version } if reconciliation
@@ -490,8 +491,6 @@ class CommandLine
     end
 
     def post
-      ensure_writable "post"
-
       entry = book.journal_entries.new(submission)
       JournalEntry.transaction do
         next respond(posted: entry(entry)) if entry.save(context: :recording)
@@ -502,7 +501,6 @@ class CommandLine
 
     # The transaction takes SQLite's write lock first, so a refusal shows what the edit ran into.
     def edit
-      ensure_writable "edit"
       changes = edit_submission
       id, version = changes.delete(:id), changes.delete(:version)
 
@@ -543,10 +541,6 @@ class CommandLine
 
         { id: fields["id"], **attributes }
       }.tap { |kept| raise Error.new("Each posting's id can appear only once") if kept.filter_map { it[:id] }.uniq! }
-    end
-
-    def ensure_writable(command)
-      raise Error.new("#{command} is turned off here, because HOLOCRON_READ_ONLY is set") unless self.class.writes?([ command ])
     end
 
     def read_json(name)
@@ -629,7 +623,7 @@ class CommandLine
       if @options[:account]
         account = find(book.accounts, @options[:account])
         entries = entries.where(account:)
-        totals = { account: { **reference(account), kind: account.kind, **money_in_and_out(entries.money_in.sum(:amount_cents), entries.money_out.sum(:amount_cents)) } }
+        totals = { account: { **reference(account), kind: account.kind, **entries.totals.transform_values { money(it) } } }
       end
 
       respond from: @options[:from], to: @options[:to], **totals.to_h, **matching(entries),
@@ -644,8 +638,6 @@ class CommandLine
     end
 
     def import
-      ensure_writable "import"
-
       account = account_others_report_on
       fields = object(read_json("the batch"), "the batch", %w[ source feed_entries ])
       source, rows = text("source", fields["source"]), fields["feed_entries"]
@@ -656,8 +648,7 @@ class CommandLine
       refuse_import(rows, import.problems) unless import.save
 
       respond account: reference(account), source: import.source, import_id: (import.id if import.added.any?),
-        added: import.added.size, already_stored: import.entries.size - import.added.size,
-        **money_in_and_out(*import.entries.map(&:amount_cents).partition(&:positive?).map(&:sum))
+        added: import.added.size, already_stored: import.already_stored_count, **import.totals.transform_values { money(it) }
     end
 
     # Reads every row before refusing any, so an agent can correct them all at once.
@@ -703,8 +694,6 @@ class CommandLine
 
     # The transaction takes SQLite's write lock first, so what's found is still there to change.
     def change_match(command)
-      ensure_writable command
-
       FeedEntry.transaction do
         feed_entry = book.feed_entries.find_by(id: @options[:"feed-entry"]) || raise(Error.new("No feed entry in this book has the id #{@options[:"feed-entry"]}"))
         posting = book.postings.find_by(id: @options[:posting]) ||
@@ -749,7 +738,6 @@ class CommandLine
     end
 
     def reconcile
-      ensure_writable "reconcile"
       raise Error.new("reconcile needs --account to record a statement, or --reconciliation to change one, and not both") unless @options.key?(:account) ^ @options.key?(:reconciliation)
 
       fields = read_json("the reconciliation")
@@ -792,8 +780,6 @@ class CommandLine
     end
 
     def remove_reconciliation
-      ensure_writable "remove-reconciliation"
-
       Reconciliation.transaction do
         at_version(@options[:version]) do |reconciliation|
           summary = reconciliation(reconciliation)
@@ -861,8 +847,6 @@ class CommandLine
 
       ids
     end
-
-    def money_in_and_out(money_in, money_out) = { money_in: money(money_in), money_out: money(-money_out) }
 
     def respond(**response)
       { book: { **reference(book), last_entry: book.journal_entries.posted.maximum(:date) }, currency: "USD", **response }

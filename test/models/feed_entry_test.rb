@@ -205,8 +205,6 @@ class FeedEntryTest < ActiveSupport::TestCase
       FeedEntry.new(account: accounts(:checking), import_id: "1", date: "2024-01-02", description: "Coffee", amount_cents: -4_50, source: "First Harbor", **attributes)
     end
 
-    def edit(entry, **) = entry.edit(version: entry.reload.lock_version, edited_by: "Editor", **)
-
     def spend(amount_cents) = post("2024-01-02", checking: amount_cents, hosting: -amount_cents).postings.first
 
     def insert_sql(amount_cents:)
@@ -214,10 +212,5 @@ class FeedEntryTest < ActiveSupport::TestCase
         INSERT INTO feed_entries (book_id, account_id, import_id, date, description, amount_cents, source, created_at)
         VALUES (#{books(:studio).id}, #{accounts(:checking).id}, '1', '2024-01-02', 'Coffee', #{amount_cents}, 'First Harbor', '2024-01-02')
       SQL
-    end
-
-    def assert_database_refuses(message, &change)
-      error = assert_raises(ActiveRecord::StatementInvalid) { FeedEntry.transaction(requires_new: true) { change.call } }
-      assert_match message, error.message
     end
 end

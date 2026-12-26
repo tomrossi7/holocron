@@ -332,11 +332,5 @@ class ReconciliationTest < ActiveSupport::TestCase
 
     def versions(*postings) = postings.to_h { [ it.id, it.journal_entry.reload.lock_version ] }
     def attached = Posting.where.not(reconciliation_id: nil)
-    def edit(entry, **) = entry.edit(version: entry.reload.lock_version, edited_by: "Editor", **)
     def amounts(entry, cents) = entry.postings.map { |posting| { id: posting.id, amount_cents: posting.account == accounts(:checking) ? cents : -cents } }
-
-    def assert_database_refuses(message, &change)
-      error = assert_raises(ActiveRecord::StatementInvalid) { Reconciliation.transaction(requires_new: true) { change.call } }
-      assert_match message, error.message
-    end
 end

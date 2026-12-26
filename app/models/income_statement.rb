@@ -1,6 +1,6 @@
 class IncomeStatement
-  def initialize(book, dates)
-    @activity = book.activity(dates)
+  def initialize(activity)
+    @activity = activity
   end
 
   def revenue = @activity.select { |account, _| account.revenue? }

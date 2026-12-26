@@ -16,5 +16,12 @@ module ActiveSupport
         { account: accounts(name), amount_cents: cents }
       })
     end
+
+    def edit(entry, version: entry.reload.lock_version, edited_by: "Editor", **) = entry.edit(version:, edited_by:, **)
+
+    def assert_database_refuses(message, &change)
+      error = assert_raises(ActiveRecord::StatementInvalid) { ApplicationRecord.transaction(requires_new: true, &change) }
+      assert_match message, error.message
+    end
   end
 end

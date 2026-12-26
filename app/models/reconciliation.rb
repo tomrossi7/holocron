@@ -39,9 +39,8 @@ class Reconciliation < ApplicationRecord
       next false unless valid? && (all_except ? excludable?(all_except) && agrees_without?(all_except) : attachable?(postings))
 
       chosen = all_except ? eligible.where.not(id: all_except) : eligible.where(id: postings.keys)
-      count = all_except ? chosen.count : postings.size
       save!
-      attach_all chosen, count
+      attach_all chosen
       true
     end
   end
@@ -53,7 +52,7 @@ class Reconciliation < ApplicationRecord
       next false unless [ detachable?(detach), attachable?(attach) ].all?
 
       detached = postings.where(id: detach).update_all(reconciliation_id: nil)
-      attach_all eligible.where(id: attach.keys), attach.size
+      attach_all eligible.where(id: attach.keys)
       # Also advances the version.
       touch if detached.positive? || attach.any?
       true
@@ -129,10 +128,8 @@ class Reconciliation < ApplicationRecord
     end
 
     # A posting is read-only outside its entry, so this goes around it. eligible carries the rules.
-    def attach_all(chosen, count)
-      attached = chosen.update_all(reconciliation_id: id)
-      raise ActiveRecord::RecordNotSaved.new("Only #{attached} of #{count} postings could be attached", self) unless attached == count
-
+    def attach_all(chosen)
+      chosen.update_all(reconciliation_id: id)
       postings.reset
     end
 end

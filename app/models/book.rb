@@ -18,6 +18,6 @@ class Book < ApplicationRecord
     end
   end
 
-  def income_statement(dates) = IncomeStatement.new(self, dates)
+  def income_statement(dates) = IncomeStatement.new(activity(dates))
   def balance_sheet(date) = BalanceSheet.new(self, date)
 end
