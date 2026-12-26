@@ -23,6 +23,10 @@ Doorkeeper.configure do
   use_client_id_metadata_documents scopes: %w[ read ]
   issuer Rails.configuration.x.url
 
+  # An assistant that runs on its user's own computer, as Claude Code and Cursor do, is sent back to
+  # http://localhost on a port it picks (RFC 8252). That address never leaves the computer.
+  allow_http_loopback_redirect_uris true
+
   # Every token is issued for the MCP server and nothing else (RFC 8707).
   resource_indicator_validator ->(resources, _client) { resources == [ McpController::URL ] }
   require_resource_indicator true

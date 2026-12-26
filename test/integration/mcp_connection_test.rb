@@ -2,7 +2,7 @@ require "test_helper"
 require "open3"
 
 class McpConnectionTest < ActionDispatch::IntegrationTest
-  # The documents the two assistants publish, as fetched on 2026-12-26.
+  # The documents the assistants publish, as fetched on 2026-12-26.
   CLAUDE = { client_id: "https://claude.ai/oauth/mcp-oauth-client-metadata", client_name: "Claude", client_uri: "https://claude.ai",
     redirect_uris: [ "https://claude.ai/api/mcp/auth_callback" ],
     grant_types: [ "authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer" ], response_types: [ "code" ],
@@ -14,9 +14,15 @@ class McpConnectionTest < ActionDispatch::IntegrationTest
     grant_types: [ "authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer" ], response_types: [ "code" ],
     token_endpoint_auth_signing_alg: "RS256", jwks_uri: "https://chatgpt.com/oauth/jwks.json" }
 
-  { "Claude" => CLAUDE, "ChatGPT" => CHATGPT }.each do |assistant, document|
+  CLAUDE_CODE = { client_id: "https://claude.ai/oauth/claude-code-client-metadata", client_name: "Claude Code", client_uri: "https://claude.ai",
+    redirect_uris: [ "http://localhost/callback", "http://127.0.0.1/callback" ], grant_types: [ "authorization_code", "refresh_token" ],
+    response_types: [ "code" ], application_type: "native", token_endpoint_auth_method: "none" }
+
+  # Claude Code runs on its user's own computer and listens there on a port it picks when it connects.
+  { "Claude" => [ CLAUDE, "https://claude.ai/api/mcp/auth_callback" ], "ChatGPT" => [ CHATGPT, "https://chatgpt.com/connector_platform_oauth_redirect" ],
+    "Claude Code" => [ CLAUDE_CODE, "http://localhost:51827/callback" ] }.each do |assistant, (document, redirect_uri)|
     test "#{assistant} connects with only the MCP address, reads the books once its user signs in, and stays connected" do
-      client_id, redirect_uri = document[:client_id], document[:redirect_uris].sole
+      client_id = document[:client_id]
       verifier = SecureRandom.urlsafe_base64(48)
 
       post McpController::URL, params: { jsonrpc: "2.0", id: 1, method: "tools/list" }, as: :json
