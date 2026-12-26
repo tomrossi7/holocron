@@ -3,8 +3,6 @@
 class Reconciliation < ApplicationRecord
   STATEMENT = %i[ date reported_balance_cents source ]
 
-  DifferenceChange = Data.define(:reconciliation, :before, :after)
-
   belongs_to :account
   has_many :postings, dependent: :restrict_with_error
 
@@ -31,9 +29,6 @@ class Reconciliation < ApplicationRecord
 
   def eligible = account.postings.dated(..date).where(reconciliation_id: nil)
 
-  # The account's other reconciliations whose differences the last change moved, oldest first.
-  def affected_differences = @affected_differences.to_a
-
   # Saves with the postings chosen, given as { id => the version of its entry }. Or, with all_except,
   # with every eligible posting but those ids. Nobody has chosen those one by one, so they have to agree.
   def record(postings: {}, all_except: nil)
@@ -47,7 +42,6 @@ class Reconciliation < ApplicationRecord
       count = all_except ? chosen.count : postings.size
       save!
       attach_all chosen, count
-      affect_differences date.., own_balance
       true
     end
   end
@@ -58,14 +52,10 @@ class Reconciliation < ApplicationRecord
     at_version(version) do
       next false unless [ detachable?(detach), attachable?(attach) ].all?
 
-      balance_was = own_balance
       detached = postings.where(id: detach).update_all(reconciliation_id: nil)
       attach_all eligible.where(id: attach.keys), attach.size
-      next true if detached.zero? && attach.none?
-
       # Also advances the version.
-      touch
-      affect_differences date.., own_balance - balance_was
+      touch if detached.positive? || attach.any?
       true
     end
   end
@@ -73,22 +63,13 @@ class Reconciliation < ApplicationRecord
   def correct(version:, **changes)
     changes.assert_valid_keys(*STATEMENT)
 
-    at_version(version) do
-      next false unless update(changes)
-
-      if saved_change_to_date?
-        was, now = saved_change_to_date
-        now < was ? affect_differences(now...was, own_balance) : affect_differences(was...now, -own_balance)
-      end
-      true
-    end
+    at_version(version) { update(changes) }
   end
 
   def remove(version:) = at_version(version) { destroy }
 
   private
     def at_version(version)
-      @affected_differences = nil
       transaction do
         reload lock: true
         raise ActiveRecord::StaleObjectError.new(self, "change") unless lock_version == version
@@ -98,19 +79,6 @@ class Reconciliation < ApplicationRecord
       end
     ensure
       restore_attributes
-    end
-
-    # What this reconciliation accepted itself.
-    def own_balance = account.on_normal_side(postings.sum(:amount_cents))
-
-    # Accepting more here lowers the difference of each reconciliation that counts it.
-    def affect_differences(dates, accepted)
-      return if accepted.zero?
-
-      @affected_differences = account.reconciliations.excluding(self).where(date: dates).order(:date).map do |other|
-        after = other.difference
-        DifferenceChange.new(reconciliation: other, before: after + accepted, after:)
-      end
     end
 
     def account_is_externally_reported

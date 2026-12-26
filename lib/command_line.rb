@@ -260,8 +260,7 @@ class CommandLine
                     entry's new version.
     date, reported_balance, source
                     Correct what the statement says. The postings stay accepted.
-    The answer lists any other reconciliation whose difference changed. Check that they're where
-    you want them before you finish.
+    A change can also move the differences of other reconciliations. Read reconciliations to check.
     If you don't know whether a reconcile succeeded, look at what's recorded. The date and totals
     can't tell you, because different postings can add up to the same amount. Compare the postings
     in entries --reconciliation, or what was outstanding in reconciliations --id, with yours.
@@ -770,7 +769,7 @@ class CommandLine
 
       raise Error.new("Nothing was recorded. #{reconciliation.errors.full_messages.to_sentence}.", **reconciliation_conflicts(reconciliation)) unless reconciliation.record(**chosen)
 
-      respond recorded: reconciliation(reconciliation), **other_differences_changed(reconciliation)
+      respond recorded: reconciliation(reconciliation)
     end
 
     def change_reconciliation(fields)
@@ -784,7 +783,7 @@ class CommandLine
         done = membership.any? ? reconciliation.change_postings(version:, **postings_to_change(membership)) : reconciliation.correct(version:, **statement(corrections))
         raise Error.new("Nothing was changed. #{reconciliation.errors.full_messages.to_sentence}.", reconciliation: reconciliation(reconciliation)) unless done
 
-        respond changed: reconciliation(reconciliation), **other_differences_changed(reconciliation)
+        respond changed: reconciliation(reconciliation)
       end
     end
 
@@ -813,13 +812,6 @@ class CommandLine
       raise Error.new("Nothing was changed. The reconciliation is at version #{reconciliation.lock_version}, not #{version}.", reconciliation: reconciliation(reconciliation),
         help: "It changed after you read it. That could have been your own request or someone else's, and the totals can't tell you which. " \
           "Look at its postings with entries --reconciliation #{reconciliation.id}. If it still needs changing, use version #{reconciliation.lock_version}.")
-    end
-
-    def other_differences_changed(reconciliation)
-      changed = reconciliation.affected_differences.map { |change|
-        { **change.reconciliation.slice(:id, :date).symbolize_keys, difference_before: money(change.before), difference: money(change.after) }
-      }
-      changed.any? ? { other_differences_changed: changed } : {}
     end
 
     def reconciliation_conflicts(reconciliation)

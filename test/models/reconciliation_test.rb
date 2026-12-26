@@ -171,45 +171,13 @@ class ReconciliationTest < ActiveSupport::TestCase
     assert_equal [ 0, 1_00 ], [ january, february ].map(&:difference)
   end
 
-  test "a change reports the other differences it moved" do
-    early, deposit = posting("2024-01-05", 3_00), posting("2024-01-20", 10_00)
-    march = record(date: "2024-03-31", reported_balance_cents: 10_00, postings: versions(deposit))
-    february = record(date: "2024-02-29", reported_balance_cents: 0)
-    april = record(date: "2024-04-30", reported_balance_cents: 10_00)
-    card = record(account: accounts(:credit_card), date: "2024-04-30")
-    assert_empty april.affected_differences
-
-    january = record(postings: versions(early))
-    assert_moved january, february => [ 0, -3_00 ], march => [ 0, -3_00 ], april => [ 0, -3_00 ]
-    assert change(january, detach: [ early.id ])
-    assert_moved january, february => [ -3_00, 0 ], march => [ -3_00, 0 ], april => [ -3_00, 0 ]
-    assert_not change(january, attach: { 0 => 0 })
-    assert_moved january, {}
-
-    assert correct(march, date: Date.new(2024, 1, 25))
-    assert_moved march, january => [ 0, -10_00 ], february => [ 0, -10_00 ]
-    assert correct(march, date: Date.new(2024, 4, 15))
-    assert_moved march, january => [ -10_00, 0 ], february => [ -10_00, 0 ]
-    assert_equal 0, card.difference
-  end
-
-  test "swapping equal amounts moves no other difference, but is still a new version" do
+  test "swapping equal amounts is still a new version" do
     wrong, right = posting("2024-01-02", 50_00), posting("2024-01-03", 50_00)
     january = record(reported_balance_cents: 50_00, postings: versions(wrong))
-    record(date: "2024-02-29", reported_balance_cents: 50_00)
 
     assert_equal [ wrong ], january.postings.to_a
     assert change(january, detach: [ wrong.id ], attach: versions(right))
-    assert_moved january, {}
     assert_equal [ [ right ], 0, 1 ], [ january.postings.to_a, january.difference, january.lock_version ]
-  end
-
-  test "correcting a balance or source, or adding the latest statement, recalculates no other statement" do
-    january = record(postings: versions(posting("2024-01-02", 1_00)))
-    3.times { record(date: "2024-0#{it + 2}-28") }
-
-    assert_no_queries_match(/SUM/) { assert correct(january, reported_balance_cents: 1_00, source: "Page 2") }
-    assert_queries_match(/SUM/, count: 1) { record(date: "2024-05-31", postings: versions(posting("2024-05-02", 1_00))) }
   end
 
   test "the account and who recorded it can't be corrected" do
@@ -361,11 +329,6 @@ class ReconciliationTest < ActiveSupport::TestCase
     def spend(date, cents) = posting(date, -cents)
     def change(reconciliation, **) = reconciliation.change_postings(version: reconciliation.reload.lock_version, **)
     def correct(reconciliation, **) = reconciliation.correct(version: reconciliation.reload.lock_version, **)
-
-    def assert_moved(reconciliation, differences)
-      assert_equal differences, reconciliation.affected_differences.to_h { [ it.reconciliation, [ it.before, it.after ] ] }
-      differences.each { |other, (_, after)| assert_equal after, other.reload.difference }
-    end
 
     def versions(*postings) = postings.to_h { [ it.id, it.journal_entry.reload.lock_version ] }
     def attached = Posting.where.not(reconciliation_id: nil)

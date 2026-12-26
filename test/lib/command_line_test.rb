@@ -555,16 +555,13 @@ class CommandLineTest < ActiveSupport::TestCase
     assert_includes error("entries", "--book", "Studio", "--account", "Hosting", "--unreconciled")["accounts"], "Checking"
   end
 
-  test "an accepted posting is corrected by detaching it, and every affected statement is shown" do
+  test "an accepted posting is corrected by detaching it" do
     january = reconcile(STATEMENT.merge("date" => "2024-01-31", "reported_balance" => "59700.00", "outstanding" => []))["recorded"]["id"]
-    december = reconcile(STATEMENT.merge("reported_balance" => "59000.00", "outstanding" => []))["recorded"]["id"]
     entry = holocron("entries", "--book", "Studio", "--from", "2024-01-10", "--to", "2024-01-10")["entries"].sole
     posting = entry["postings"].first["id"]
     assert_match "reconciliation #{january}", error("edit", "--book", "Studio", input: { "id" => entry["id"], "version" => 0, "edited_by" => "Test agent", "voided" => true })["error"]
 
-    response = reconcile({ "version" => 0, "detach" => [ posting ] }, "--reconciliation", january)
-    assert_equal "9700.00", response["changed"]["difference"]
-    assert_equal [ { "id" => december, "date" => "2024-12-31", "difference_before" => "0.00", "difference" => "9700.00" } ], response["other_differences_changed"]
+    assert_equal "9700.00", reconcile({ "version" => 0, "detach" => [ posting ] }, "--reconciliation", january)["changed"]["difference"]
 
     edited = edit("id" => entry["id"], "version" => 0, "edited_by" => "Test agent", "description" => "Client payment")
     assert_match "version 1, not 0", reconcile_error({ "version" => 1, "attach" => [ { "id" => posting, "version" => 0 } ] }, "--reconciliation", january)["error"]
@@ -577,9 +574,6 @@ class CommandLineTest < ActiveSupport::TestCase
     december = reconcile(STATEMENT.merge("postings" => postings.first(2)))["recorded"]["id"]
     january = reconcile(STATEMENT.merge("date" => "2025-01-31", "postings" => postings[2, 1]))["recorded"]["id"]
     assert_match "later reconciliation", reconcile_error(STATEMENT.merge("date" => "2024-03-31", "reported_balance" => "58900.00", "outstanding" => []))["help"]
-    earlier = reconcile(STATEMENT.merge("date" => "2024-06-30", "postings" => postings[3, 1]))
-    assert_equal [ december, january ], earlier["other_differences_changed"].pluck("id")
-    reconcile({ "version" => 0, "detach" => [ postings[3]["id"] ] }, "--reconciliation", earlier["recorded"]["id"])
 
     response = holocron("reconciliations", "--book", "Studio", "--id", december.to_s, "--limit", "1")
     assert_equal [ 2, 1 ], response.values_at("matching_postings", "next_offset")
