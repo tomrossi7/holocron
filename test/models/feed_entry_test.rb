@@ -178,6 +178,28 @@ class FeedEntryTest < ActiveSupport::TestCase
     assert_equal [ posting ], accounts(:checking).postings.unmatched
   end
 
+  test "an entry is protected by every match, whichever postings are loaded and however it's saved" do
+    amounts = { checking: -50_00, hosting: 50_00, savings: 100_00, subscriptions: -100_00 }
+    split = books(:studio).journal_entries.create!(date: "2024-01-10", description: "Split", recorded_by: "Test agent", notes: "Receipt",
+      postings_attributes: amounts.map { |account, amount_cents| { account: accounts(account), amount_cents: } })
+    matched = feed_entry(date: "2024-01-10", amount_cents: -50_00)
+    assert matched.match(split.postings.find { it.account == accounts(:checking) })
+    partial = -> { JournalEntry.eager_load(:postings).where(postings: { account: accounts(:savings, :subscriptions) }).find(split.id) }
+
+    entry = partial.call
+    assert_equal 2, entry.postings.size
+    assert_not entry.update(edited_by: "Editor", voided: true)
+    assert_match "matched to feed entry #{matched.id}", entry.errors.full_messages.to_sentence
+    [ partial.call, JournalEntry.find(split.id) ].each do |entry|
+      entry.assign_attributes(edited_by: "Editor", voided: true, distinct_from: [ split.id ])
+      assert_not entry.save(context: :recording)
+      assert_equal [ "Posting #{matched.posting_id} is matched to feed entry #{matched.id}, so keep its id, account and amount, or unmatch it first" ], entry.errors.full_messages
+    end
+    assert partial.call.update(edited_by: "Editor", notes: "Checked")
+    assert matched.unmatch(matched.posting)
+    assert partial.call.update(edited_by: "Editor", voided: true)
+  end
+
   private
     def feed_entry(**attributes)
       FeedEntry.new(account: accounts(:checking), import_id: "1", date: "2024-01-02", description: "Coffee", amount_cents: -4_50, source: "First Harbor", **attributes)

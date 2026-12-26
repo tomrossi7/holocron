@@ -19,8 +19,9 @@ class JournalEntry < ApplicationRecord
     validates :edited_by, presence: true
     validates :notes, presence: { message: "must explain an entry that has no source_record" }, if: :notes_was, unless: :source_record
     validate :every_edit_names_its_editor
-    validate :matches_still_hold
   end
+  # Not on: :update, which saving with the :recording context would skip.
+  validate :matches_still_hold, if: :persisted?
 
   # Ids of similar entries that whoever is recording this one says are different transactions.
   attribute :distinct_from, default: -> { [] }
@@ -110,12 +111,13 @@ class JournalEntry < ApplicationRecord
       errors.add(:edited_by, "must be given with each edit") if edited_by && !edited_by_changed?
     end
 
+    # Finds matches by entry, because not every posting has to be loaded.
     def matches_still_hold
-      feed_entries = FeedEntry.where(posting_id: postings.filter_map(&:id)).index_by(&:posting_id)
-      postings.select { feed_entries.key?(it.id) }.each do |posting|
-        next unless voided? || posting.marked_for_destruction? || posting.account_id_changed? || posting.amount_cents_changed?
+      FeedEntry.where(posting_id: Posting.where(journal_entry: self).select(:id)).each do |feed_entry|
+        posting = postings.find { it.id == feed_entry.posting_id }
+        next unless voided? || (posting && (posting.marked_for_destruction? || posting.account_id_changed? || posting.amount_cents_changed?))
 
-        errors.add(:base, "Posting #{posting.id} is matched to feed entry #{feed_entries[posting.id].id}, so keep its id, account and amount, or unmatch it first")
+        errors.add(:base, "Posting #{feed_entry.posting_id} is matched to feed entry #{feed_entry.id}, so keep its id, account and amount, or unmatch it first")
       end
     end
 
