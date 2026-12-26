@@ -289,14 +289,7 @@ class CommandLine
       "leave it out. If it's another transaction, add distinct_from to the row: a list of the ids under existing."
   }
 
-  class Error < StandardError
-    attr_reader :details
-
-    def initialize(message, **details)
-      super(message)
-      @details = details
-    end
-  end
+  Error = Answers::Error
 
   # Set HOLOCRON_READ_ONLY to give an agent only the commands that read.
   def self.writes?(arguments) = arguments.first.in?(WRITES) && ENV["HOLOCRON_READ_ONLY"].blank?
@@ -331,7 +324,7 @@ class CommandLine
       @options = parse(command, arguments)
       return HELP if @options[:help]
 
-      @book = find(Book, @options[:book]) if @options[:book]
+      @book = answers.find_book(@options[:book]) if command.in?(WRITES)
       raise Error.new("#{command} is turned off here, because HOLOCRON_READ_ONLY is set") if command.in?(WRITES) && !@writable
 
       report(command).to_json
@@ -400,94 +393,6 @@ class CommandLine
       Date.strptime(text[/\A\d{4}-\d\d-\d\d\z/].to_s, "%F")
     rescue Date::Error
       raise OptionParser::InvalidArgument, "#{text} (use a real date as YYYY-MM-DD)"
-    end
-
-    def books
-      { books: Book.order(:name).map { |book|
-        entries = book.journal_entries.posted
-        { **reference(book), entries: entries.count, first_entry: entries.minimum(:date), last_entry: entries.maximum(:date),
-          sources: [ book.journal_entries, book.feed_entries ].flat_map { it.distinct.pluck(:source) }.compact.uniq.sort }
-      } }
-    end
-
-    def accounts
-      balances = book.balances(as_of)
-
-      respond as_of:, accounts: book.accounts.in_order_of(:kind, Account.kinds.keys).order(:name).map { |account|
-        balance = money(balances.fetch(account, 0)) unless account.revenue? || account.expense?
-        { **reference(account), kind: account.kind, category: account.category, balance: }.compact
-      }
-    end
-
-    def entries
-      entries = @options[:id] ? book.journal_entries.where(id: @options[:id]) : book.journal_entries.posted
-      entries = entries.where(date: @options[:from]..@options[:to]) if @options[:from] || @options[:to]
-      entries = entries.search(@options[:search]) if @options[:search]
-
-      raise Error.new("Give either --unreconciled or --reconciliation, not both") if @options[:unreconciled] && @options[:reconciliation]
-      raise Error.new("entries --unmatched needs --account, because most accounts have no feed") if @options[:unmatched] && !@options[:account] && !@options[:reconciliation]
-      raise Error.new("entries --unreconciled needs --account, because most accounts have no statements") if @options[:unreconciled] && !@options[:account]
-
-      reconciliation = find_reconciliation if @options[:reconciliation]
-      if @options[:account] || reconciliation
-        account = reconciliation&.account || (@options[:unmatched] || @options[:unreconciled] ? account_others_report_on : find(book.accounts, @options[:account]))
-
-        postings = (reconciliation || account).postings
-        postings = postings.unreconciled if @options[:unreconciled]
-        postings = postings.unmatched if @options[:unmatched]
-        entries = entries.where(id: postings.select(:journal_entry_id))
-        amounts = account.posting_totals(entries, postings:)
-        totals = { account: { **reference(account), kind: account.kind, **amounts.transform_values { money(it) } } }
-      end
-
-      totals[:reconciliation] = { id: reconciliation.id, version: reconciliation.lock_version } if reconciliation
-
-      respond from: @options[:from], to: @options[:to], **totals.to_h, **matching(entries),
-        entries: page(entries).preload(postings: [ :account, :feed_entry ]).map { entry(it) }
-    end
-
-    def matching(entries) = paging(:matching_entries, entries)
-
-    def paging(name, records)
-      count, next_offset = records.count, offset + limit
-      { name => count, next_offset: (next_offset if next_offset < count) }
-    end
-
-    def page(entries) = entries.order(:date, :id).limit(limit).offset(offset)
-    def limit = @options.fetch(:limit, 50)
-    def offset = @options.fetch(:offset, 0)
-
-    def entry(entry)
-      { id: entry.id, version: entry.lock_version, voided: (true if entry.voided?), date: entry.date, description: entry.description, notes: entry.notes,
-        **entry.slice(:source, :external_id, :source_record, :recorded_by).symbolize_keys,
-        edited_by: entry.edited_by, edited_at: (entry.updated_at if entry.edited_by),
-        postings: entry.postings.sort_by(&:id).map { posting(it) } }.compact
-    end
-
-    def posting(posting)
-      side = posting.amount_cents.negative? ? :credit : :debit
-      { id: posting.id, account: posting.account.name, side => money(posting.amount_cents.abs), description: posting.description,
-        feed_entry_id: posting.feed_entry&.id, reconciliation_id: posting.reconciliation_id }.compact
-    end
-
-    def income_statement
-      statement = book.income_statement(@options[:from]..@options[:to])
-
-      respond from: @options[:from], to: @options[:to],
-        revenue: amounts(statement.revenue), total_revenue: money(statement.total_revenue),
-        expenses: amounts(statement.expenses), total_expenses: money(statement.total_expenses),
-        net_income: money(statement.net_income)
-    end
-
-    def balance_sheet
-      sheet = book.balance_sheet(as_of)
-
-      respond as_of:,
-        assets: amounts(sheet.assets), total_assets: money(sheet.total_assets),
-        liabilities: amounts(sheet.liabilities), total_liabilities: money(sheet.total_liabilities),
-        equity: amounts(sheet.equity), retained_earnings: money(sheet.retained_earnings),
-        current_year_earnings: money(sheet.current_year_earnings), total_equity: money(sheet.total_equity),
-        total_liabilities_and_equity: money(sheet.total_liabilities_and_equity)
     end
 
     def post
@@ -613,30 +518,6 @@ class CommandLine
       end
     end
 
-    def feed_entries
-      entries = book.feed_entries
-      entries = entries.unmatched if @options[:unmatched]
-      entries = entries.where(id: @options[:id]) if @options[:id]
-      entries = entries.where(date: @options[:from]..@options[:to]) if @options[:from] || @options[:to]
-      entries = entries.search(@options[:search]) if @options[:search]
-
-      if @options[:account]
-        account = find(book.accounts, @options[:account])
-        entries = entries.where(account:)
-        totals = { account: { **reference(account), kind: account.kind, **entries.totals.transform_values { money(it) } } }
-      end
-
-      respond from: @options[:from], to: @options[:to], **totals.to_h, **matching(entries),
-        feed_entries: page(entries).preload(:account, :posting).map { feed_entry(it, metadata: @options[:metadata]) }
-    end
-
-    def feed_entry(entry, metadata: false)
-      { id: entry.id, account: entry.account.name, date: entry.date, description: entry.description,
-        (entry.amount_cents.positive? ? :money_in : :money_out) => money(entry.amount_cents.abs),
-        source: entry.source, external_id: entry.external_id, import_id: entry.import_id,
-        posting_id: entry.posting_id, entry_id: entry.posting&.journal_entry_id, metadata: (entry.metadata if metadata) }.compact
-    end
-
     def import
       account = account_others_report_on
       fields = object(read_json("the batch"), "the batch", %w[ source feed_entries ])
@@ -685,13 +566,6 @@ class CommandLine
         })
     end
 
-    def account_others_report_on
-      account = find(book.accounts, @options[:account])
-      return account if account.externally_reported?
-
-      raise Error.new("Account must be an asset or a liability, because that's what sources report on", accounts: book.accounts.externally_reported.order(:name).pluck(:name))
-    end
-
     # The transaction takes SQLite's write lock first, so what's found is still there to change.
     def change_match(command)
       FeedEntry.transaction do
@@ -704,37 +578,6 @@ class CommandLine
 
         respond "#{command}ed": records
       end
-    end
-
-    # One transaction, so every figure describes the same moment.
-    def reconciliations
-      Reconciliation.transaction do
-        next outstanding(find_reconciliation(@options[:id])) if @options[:id]
-
-        found = book.reconciliations
-        found = found.where(account: find(book.accounts, @options[:account])) if @options[:account]
-        respond **paging(:matching_reconciliations, found), reconciliations: page(found).preload(:account).map { reconciliation(it) }
-      end
-    end
-
-    def outstanding(reconciliation)
-      postings = reconciliation.outstanding
-      respond reconciliation: reconciliation(reconciliation), **paging(:matching_postings, postings),
-        outstanding: postings.preload(:journal_entry, :reconciliation, :feed_entry, :account).order("journal_entries.date", :id).limit(limit).offset(offset).map { |posting|
-          entry = posting.journal_entry
-          { entry_id: entry.id, version: entry.lock_version, date: entry.date, description: entry.description, posting: posting(posting).except(:reconciliation_id),
-            accepted_in: (posting.reconciliation.slice(:id, :date) if posting.reconciliation) }.compact
-        }
-    end
-
-    def reconciliation(reconciliation)
-      accepted = reconciliation.accepted_balance
-      { id: reconciliation.id, version: reconciliation.lock_version, account: reconciliation.account.name, date: reconciliation.date, reported_balance: money(reconciliation.reported_balance_cents),
-        source: reconciliation.source, recorded_by: reconciliation.recorded_by, recorded_at: reconciliation.created_at,
-        changed_at: (reconciliation.updated_at if reconciliation.updated_at != reconciliation.created_at),
-        postings: reconciliation.postings.count, accepted_balance: money(accepted), difference: money(reconciliation.difference(accepted:)),
-        book_balance: money(reconciliation.account.balance(reconciliation.date)),
-        outstanding: { postings: reconciliation.outstanding.count, total: money(reconciliation.outstanding_balance) } }.compact
     end
 
     def reconcile
@@ -816,13 +659,6 @@ class CommandLine
       end
     end
 
-    def find_reconciliation(id = @options[:reconciliation])
-      reconciliation = book.reconciliations.find_by(id:) || raise(Error.new("No reconciliation in this book has the id #{id}"))
-      return reconciliation unless @options[:account] && find(book.accounts, @options[:account]) != reconciliation.account
-
-      raise Error.new("Reconciliation #{id} is for #{reconciliation.account.name}")
-    end
-
     def statement(fields)
       { date: (date(fields["date"].to_s) if fields.key?("date")), reported_balance_cents: (balance(fields["reported_balance"]) if fields.key?("reported_balance")),
         source: text("source", fields["source"]) }.select { |name, _| fields.key?(name.to_s.delete_suffix("_cents")) }
@@ -848,27 +684,23 @@ class CommandLine
       ids
     end
 
-    def respond(**response)
-      { book: { **reference(book), last_entry: book.journal_entries.posted.maximum(:date) }, currency: "USD", **response }
-    end
-
     attr_reader :book
 
-    def as_of = @options.fetch(:"as-of", Date.today)
+    def answers = @answers ||= Answers.new(Book.all, option: ->(name) { "--#{name}" })
 
-    def find(records, name_or_id)
-      records.find_by(name: name_or_id) ||
-        (records.find_by(id: name_or_id) if name_or_id.match?(/\A\d+\z/)) ||
-        raise(Error.new("No #{records.model_name.singular} matches #{name_or_id.inspect}", records.model_name.plural.to_sym => records.order(:name).pluck(:name)))
-    end
+    delegate :find, :entry, :feed_entry, :reconciliation, :reference, :money, to: :answers, private: true
 
-    def reference(record) = { id: record.id, name: record.name }
+    def books = read(:books)
+    def accounts = read(:accounts)
+    def entries = read(:entries)
+    def income_statement = read(:income_statement)
+    def balance_sheet = read(:balance_sheet)
+    def feed_entries = read(:feed_entries)
+    def reconciliations = read(:reconciliations)
 
-    def amounts(accounts)
-      accounts.reject { |_, cents| cents.zero? }.sort_by { |account, cents| [ -cents, account.name ] }.map { |account, cents|
-        { account_id: account.id, account: account.name, amount: money(cents) }
-      }
-    end
+    def read(answer) = answers.public_send(answer, **@options.transform_keys { it.to_s.underscore.to_sym })
 
-    def money(cents) = format("%.2f", cents / 100r)
+    def respond(**response) = answers.respond(book, **response)
+    def account_others_report_on = answers.account_others_report_on(book, @options[:account])
+    def find_reconciliation = answers.find_reconciliation(book, @options[:reconciliation], account: @options[:account])
 end
