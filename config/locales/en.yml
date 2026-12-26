@@ -32,3 +32,6 @@ en:
     attributes:
       journal_entry:
         external_id: "external_id"
+  doorkeeper:
+    scopes:
+      read: "Read every book in this Holocron: accounts, journal entries, statements, feed entries and reconciliations"

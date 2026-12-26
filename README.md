@@ -2,7 +2,7 @@
 
 An open-source, agent-native bookkeeping application. **Your books. Your data. Your agent.**
 
-So far it has a double-entry ledger, a place to keep what banks and other sources report, and a command line that lets an AI agent use both, match one to the other, and reconcile accounts with their statements.
+So far it has a double-entry ledger, a place to keep what banks and other sources report, and a command line that lets an AI agent use both, match one to the other, and reconcile accounts with their statements. An assistant such as Claude or ChatGPT can also connect over the web to read the books.
 
 ## Setup
 
@@ -107,6 +107,46 @@ After that:
 - **An agreeing total isn't proof.** Two mistakes can cancel out. `recorded_by` names who recorded the statement, and there's no record of who changed it or its postings later.
 - **A posting dated after the statement can't be accepted.** Banks can date the two sides of a transfer differently. If those two dates are all you know, use the earlier one for the entry.
 
+## Connecting an assistant
+
+Claude, ChatGPT and other assistants that use MCP can read your books over the web. They get the seven reading commands as tools: `books`, `accounts`, `entries`, `income_statement`, `balance_sheet`, `feed_entries` and `reconciliations`. The server offers nothing that changes a book.
+
+**Every login can read every book.** There are no per-book permissions yet, so give a login only to someone you'd show all of them to.
+
+1. Start the server in production mode, at an `https` address the assistant's servers can reach. `HOLOCRON_URL` is that address:
+
+   ```sh
+   export RAILS_ENV=production SECRET_KEY_BASE=… DATABASE_URL=sqlite3:/path/to/books.sqlite3
+   export HOLOCRON_URL=https://books.example.com
+   bin/rails db:migrate assets:precompile
+   bin/rails server
+   ```
+
+   Sign-in, the address assistants connect to and the only host the server answers to all come from `HOLOCRON_URL`, so keep it out of the repository. Production mode expects whatever provides `https` to forward requests with their `Host` unchanged. Don't put a development server on the internet: it shows its code and settings in error pages.
+
+2. Create a login from the console, with a password of at least 12 characters. Nobody can sign up on the web.
+
+   ```ruby
+   # bin/rails console
+   User.create!(email_address: "you@example.com", password: "a long password that's only for this")
+   ```
+
+3. In the assistant, add a custom connector with the address `https://books.example.com/mcp`. It sends you to Holocron to sign in and approve, then it can read. Signing in at `https://books.example.com` shows the address again.
+
+The console is also where you manage logins and connections:
+
+```ruby
+user = User.find_by(email_address: "you@example.com")
+user.update!(password: "another long password")  # Change a password
+user.sessions.destroy_all                         # Sign out every browser
+user.access_tokens.each(&:revoke)                 # Disconnect every assistant
+user.destroy                                      # Remove the login, with its sessions and connections
+```
+
+An assistant stays connected until you disconnect it. Changing a password doesn't.
+
+What an assistant asks is kept out of the logs, as it is on the command line, but it does pass through the company that runs the assistant.
+
 ## Using the ledger
 
 A `Book` is one set of financial records. It has `Account`s and `JournalEntry` records, and each entry has `Posting`s to accounts.
@@ -157,6 +197,8 @@ Holocron assumes US dollars and a calendar fiscal year. It records what you post
 SQLite is Holocron's supported database, so your books are one file that you own. The models keep the accounting rules. Foreign keys, unique indexes and checks in `db/schema.rb` back them up where they can: books stay separate, a source's id is used once, cents are whole, a match has the same account and amount, and a reconciliation has postings from its own account.
 
 **Change your books only through Holocron.** The database can't tell whether an entry balances, so another program could unbalance one without anything noticing. SQLite also checks foreign keys only when a connection turns them on. Rails does; other tools may not.
+
+The same file holds the logins: users with their password digests, browser sessions, and the assistants that have connected with their tokens, which are stored hashed. A copy of the file is a copy of those too. The tables are `users`, `sessions`, `oauth_applications`, `oauth_access_grants` and `oauth_access_tokens`, and no book refers to them.
 
 Recording depends on SQLite letting one connection write at a time. `post` looks for similar entries and then saves. Rails takes the write lock before the check, so two agents can't both record the same transaction. `edit`, `import`, `match`, `unmatch` and `reconcile` work the same way. A database that allows several writers would need to lock the book first.
 

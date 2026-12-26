@@ -1,0 +1,61 @@
+require "test_helper"
+
+class McpToolsTest < ActiveSupport::TestCase
+  setup do
+    post "2024-01-10", checking: 9_700_00, processing_fees: 300_00, subscriptions: -10_000_00
+    post "2024-02-10", hosting: 1_200_05, credit_card: -1_200_05
+    post "2024-03-10", hosting: 800_00, checking: -800_00
+    FeedImport.new(accounts(:checking), source: "First Harbor", entries: [
+      { date: "2024-03-11", description: "Zebra Hosting", amount_cents: -800_00, metadata: { "line" => "3/11,ZEBRA,-800.00" } }
+    ]).save
+    @reconciliation = Reconciliation.new(account: accounts(:checking), date: "2024-01-31", reported_balance_cents: 9_700_00, source: "January statement", recorded_by: "Test agent")
+    @reconciliation.record
+  end
+
+  test "each tool gives the answer the command line gives" do
+    questions = {
+      "books" => [ {}, [] ],
+      "accounts" => [ { book: "Studio", as_of: "2024-02-29" }, %w[ --book Studio --as-of 2024-02-29 ] ],
+      "entries" => [ { book: "Studio", account: "Checking", unreconciled: true, from: "2024-01-01", limit: 1 }, %w[ --book Studio --account Checking --unreconciled --from 2024-01-01 --limit 1 ] ],
+      "income_statement" => [ { book: "Studio", from: "2024-01-01", to: "2024-12-31" }, %w[ --book Studio --from 2024-01-01 --to 2024-12-31 ] ],
+      "balance_sheet" => [ { book: books(:studio).id.to_s }, [ "--book", books(:studio).id.to_s ] ],
+      "feed_entries" => [ { book: "Studio", search: "zebra", metadata: true }, %w[ --book Studio --search zebra --metadata ] ],
+      "reconciliations" => [ { book: "Studio", id: @reconciliation.id }, [ "--book", "Studio", "--id", @reconciliation.id.to_s ] ]
+    }
+    assert_equal questions.keys, McpTools::ALL.map(&:tool_name)
+
+    questions.each do |tool, (arguments, options)|
+      output = StringIO.new
+      CommandLine.new(output:).run([ tool.dasherize, *options ])
+
+      assert_equal JSON.parse(output.string), call_tool(tool, **arguments), tool
+    end
+  end
+
+  test "mistakes are explained in the tools' own words, never the command line's" do
+    {
+      [ "entries", { book: "Studio", unmatched: true } ] => "unmatched needs account",
+      [ "entries", { book: "Studio", account: "Checking", unreconciled: true, reconciliation: @reconciliation.id } ] => "either unreconciled or reconciliation",
+      [ "income_statement", { book: "Studio", from: "2024-12-31", to: "2024-01-01" } ] => "from is after to",
+      [ "accounts", { book: "Studio", as_of: "2024-02-30" } ] => "as_of must be a real date",
+      [ "balance_sheet", { book: "Studio", as_of: "24-02-29" } ] => "YYYY-MM-DD",
+      [ "accounts", { book: "Studo" } ] => "No book matches"
+    }.each do |(tool, arguments), message|
+      refused = call_tool(tool, error: true, **arguments)
+
+      assert_match message, refused["error"]
+      assert_no_match(/--|holocron/, refused.to_json)
+    end
+    assert_equal [ "Rental", "Studio" ], call_tool("accounts", error: true, book: "Studo")["books"]
+    assert_no_match(/--[a-z]|bin\/holocron/, McpTools::ALL.map(&:to_h).to_json + McpTools::INSTRUCTIONS)
+  end
+
+  private
+    def call_tool(name, error: false, **arguments)
+      server = MCP::Server.new(tools: McpTools::ALL, server_context: { answers: Answers.new(Book.all) })
+      result = server.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name:, arguments: } }).fetch(:result)
+
+      assert_equal error, result[:isError], result.to_json
+      JSON.parse(result[:content].sole[:text])
+    end
+end

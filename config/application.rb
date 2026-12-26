@@ -36,6 +36,11 @@ module Holocron
     # config.time_zone = "Central Time (US & Canada)"
     # config.eager_load_paths << Rails.root.join("extras")
 
+    # Where people and their assistants reach Holocron. The OAuth issuer, the MCP server's address and
+    # the host that requests may name all come from this. An environment can set it, so hosts wait for that.
+    config.x.url = ENV.fetch("HOLOCRON_URL", "http://localhost:3000")
+    config.before_initialize { config.hosts << URI(config.x.url).host }
+
     # Don't generate system test files.
     config.generators.system_tests = nil
   end

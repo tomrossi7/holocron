@@ -1,0 +1,105 @@
+require "test_helper"
+
+class McpConnectionTest < ActionDispatch::IntegrationTest
+  # The documents the two assistants publish, as fetched on 2026-12-26.
+  CLAUDE = { client_id: "https://claude.ai/oauth/mcp-oauth-client-metadata", client_name: "Claude", client_uri: "https://claude.ai",
+    redirect_uris: [ "https://claude.ai/api/mcp/auth_callback" ],
+    grant_types: [ "authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer" ], response_types: [ "code" ],
+    token_endpoint_auth_method: "none" }
+  CHATGPT = { client_id: "https://chatgpt.com/oauth/client.json", client_uri: "https://chatgpt.com/",
+    client_ip_ranges_uri: "https://openai.com/chatgpt-connectors-oauth.json", redirect_uris: [ "https://chatgpt.com/connector_platform_oauth_redirect" ],
+    client_name: "ChatGPT", logo_uri: "https://persistent.oaistatic.com/sonic/misc/openai-logo.png",
+    token_endpoint_auth_method: "private_key_jwt", token_endpoint_auth_methods_supported: [ "none", "private_key_jwt" ],
+    grant_types: [ "authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer" ], response_types: [ "code" ],
+    token_endpoint_auth_signing_alg: "RS256", jwks_uri: "https://chatgpt.com/oauth/jwks.json" }
+
+  { "Claude" => CLAUDE, "ChatGPT" => CHATGPT }.each do |assistant, document|
+    test "#{assistant} connects with only the MCP address, reads the books once its user signs in, and stays connected" do
+      client_id, redirect_uri = document[:client_id], document[:redirect_uris].sole
+      verifier = SecureRandom.urlsafe_base64(48)
+
+      post McpController::URL, params: { jsonrpc: "2.0", id: 1, method: "tools/list" }, as: :json
+      assert_response :unauthorized
+      get response.headers["WWW-Authenticate"][/resource_metadata="(.+)"/, 1]
+      resource, issuer = response.parsed_body["resource"], response.parsed_body["authorization_servers"].sole
+      assert_equal McpController::URL, resource
+
+      get "#{issuer}/.well-known/oauth-authorization-server"
+      server = response.parsed_body
+      assert_equal [ issuer, true, [ "S256" ] ], server.values_at("issuer", "client_id_metadata_document_supported", "code_challenge_methods_supported")
+      assert_includes server["token_endpoint_auth_methods_supported"], "none"
+
+      published document do
+        get server["authorization_endpoint"], params: { client_id:, redirect_uri:, response_type: "code", state: "kept", resource:,
+          code_challenge: Base64.urlsafe_encode64(Digest::SHA256.digest(verifier), padding: false), code_challenge_method: "S256" }
+        assert_redirected_to new_session_url
+
+        post session_url, params: { email_address: users(:owner).email_address, password: "correct horse battery" }
+        follow_redirect!
+        assert_includes response.body, "#{URI(client_id).host}: #{document[:client_name]}"
+
+        submit_consent "Authorize"
+        callback = Rack::Utils.parse_query(URI(response.location).query)
+        assert_equal [ redirect_uri, issuer, "kept" ], [ response.location.split("?").first, *callback.values_at("iss", "state") ]
+
+        post server["token_endpoint"], params: { grant_type: "authorization_code", code: callback.fetch("code"), redirect_uri:, client_id:, code_verifier: verifier, resource: }
+        token, refresh_token = response.parsed_body.fetch_values("access_token", "refresh_token")
+        assert_not Doorkeeper::AccessToken.exists?(token:) || Doorkeeper::AccessToken.exists?(refresh_token:)
+
+        mcp token, "initialize", protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: assistant, version: "1" }
+        assert_equal "holocron", response.parsed_body.dig("result", "serverInfo", "name")
+
+        mcp token, "tools/call", name: "books"
+        assert_equal [ "Rental", "Studio" ], JSON.parse(response.parsed_body.dig("result", "content").sole["text"])["books"].pluck("name")
+
+        post server["token_endpoint"], params: { grant_type: "refresh_token", refresh_token:, client_id: }
+        mcp response.parsed_body.fetch("access_token"), "tools/list"
+        assert_equal McpTools::ALL.map(&:tool_name), response.parsed_body.dig("result", "tools").pluck("name")
+      end
+    end
+  end
+
+  test "an assistant is refused unless it asks for the MCP address and can prove the request was its own" do
+    application = Doorkeeper::Application.create!(name: "Assistant", redirect_uri: "https://assistant.example/callback", confidential: false)
+    request = { client_id: application.uid, redirect_uri: application.redirect_uri, response_type: "code", resource: McpController::URL,
+      code_challenge: SecureRandom.urlsafe_base64(32), code_challenge_method: "S256" }
+    sign_in_as users(:owner)
+
+    { request.except(:resource) => "invalid_target", request.merge(resource: "https://elsewhere.example/mcp") => "invalid_target",
+      request.except(:code_challenge, :code_challenge_method) => "invalid_request.invalid_code_challenge",
+      request.merge(code_challenge_method: "plain") => "invalid_code_challenge_method.one" }.each do |refused, error|
+      get oauth_authorization_url, params: refused
+
+      assert_includes CGI.unescapeHTML(response.body), I18n.t(error, scope: "doorkeeper.errors.messages", challenge_methods: "S256")
+      assert_select "form", false
+    end
+
+    get oauth_authorization_url, params: request
+    assert_select "form"
+  end
+
+  test "an address that asks to connect too often is turned away" do
+    sign_in_as users(:owner)
+    Rails.cache.define_singleton_method(:increment) { |*, **| 11 }
+
+    get oauth_authorization_url
+    assert_response :too_many_requests
+  ensure
+    Rails.cache.singleton_class.remove_method(:increment)
+  end
+
+  private
+    # Stands in for the fetch of an assistant's document, which Doorkeeper keeps for a minute.
+    def published(document, &)
+      Doorkeeper::OAuth::ClientIdMetadataDocument.cache.clear
+      site = Object.new
+      site.define_singleton_method(:fetch) { |url| url == document[:client_id] ? document.to_json : raise(Doorkeeper::HttpFetcher::FetchError, "Nothing is published at #{url}") }
+
+      with_new(Doorkeeper::HttpFetcher, site, &)
+    end
+
+    def submit_consent(button)
+      form = css_select("form").find { it.at_css("input[type=submit][value='#{button}']") }
+      post form["action"], params: URI.encode_www_form(form.css("input[name]").map { [ it["name"], it["value"] ] })
+    end
+end

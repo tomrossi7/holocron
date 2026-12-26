@@ -1,0 +1,13 @@
+<% content_for :title, "Sign in to Holocron" %>
+
+<h1>Sign in to Holocron</h1>
+
+<%= tag.p(flash[:alert], role: "alert") if flash[:alert] %>
+
+<%= form_with url: session_path do |form| %>
+  <p><%= form.label :email_address %><br>
+    <%= form.email_field :email_address, required: true, autofocus: true, autocomplete: "username", value: params[:email_address] %></p>
+  <p><%= form.label :password %><br>
+    <%= form.password_field :password, required: true, autocomplete: "current-password", maxlength: 72 %></p>
+  <%= form.submit "Sign in" %>
+<% end %>

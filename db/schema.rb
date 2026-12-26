@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_26_130000) do
+ActiveRecord::Schema[8.2].define(version: 2026_12_26_152000) do
   create_table "accounts", force: :cascade do |t|
     t.integer "book_id", null: false
     t.string "name", null: false
@@ -73,6 +73,58 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_130000) do
     t.check_constraint "typeof(voided) = 'integer' AND voided IN (0, 1)", name: "voided_is_a_boolean"
   end
 
+  create_table "oauth_access_grants", force: :cascade do |t|
+    t.integer "resource_owner_id", null: false
+    t.integer "application_id", null: false
+    t.integer "access_token_id"
+    t.string "token", null: false
+    t.integer "expires_in", null: false
+    t.text "redirect_uri", null: false
+    t.string "scopes", default: "", null: false
+    t.datetime "created_at", null: false
+    t.datetime "revoked_at"
+    t.string "code_challenge"
+    t.string "code_challenge_method"
+    t.text "resource"
+    t.index ["access_token_id"], name: "index_oauth_access_grants_on_access_token_id"
+    t.index ["application_id"], name: "index_oauth_access_grants_on_application_id"
+    t.index ["resource_owner_id"], name: "index_oauth_access_grants_on_resource_owner_id"
+    t.index ["token"], name: "index_oauth_access_grants_on_token", unique: true
+  end
+
+  create_table "oauth_access_tokens", force: :cascade do |t|
+    t.integer "resource_owner_id", null: false
+    t.integer "application_id", null: false
+    t.string "token", null: false
+    t.string "refresh_token"
+    t.integer "expires_in"
+    t.string "scopes"
+    t.datetime "created_at", null: false
+    t.datetime "revoked_at"
+    t.string "previous_refresh_token", default: "", null: false
+    t.string "refresh_token_scopes"
+    t.datetime "refresh_token_revoked_at"
+    t.text "resource"
+    t.index ["application_id"], name: "index_oauth_access_tokens_on_application_id"
+    t.index ["previous_refresh_token", "created_at"], name: "index_oauth_access_tokens_on_previous_refresh_token"
+    t.index ["refresh_token"], name: "index_oauth_access_tokens_on_refresh_token", unique: true
+    t.index ["resource_owner_id"], name: "index_oauth_access_tokens_on_resource_owner_id"
+    t.index ["token"], name: "index_oauth_access_tokens_on_token", unique: true
+  end
+
+  create_table "oauth_applications", force: :cascade do |t|
+    t.string "name", null: false
+    t.string "uid", null: false
+    t.string "secret", null: false
+    t.text "redirect_uri", null: false
+    t.string "scopes", default: "", null: false
+    t.boolean "confidential", default: true, null: false
+    t.datetime "client_id_metadata_materialized_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["uid"], name: "index_oauth_applications_on_uid", unique: true
+  end
+
   create_table "postings", force: :cascade do |t|
     t.integer "book_id", null: false
     t.integer "journal_entry_id", null: false
@@ -102,14 +154,36 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_130000) do
     t.check_constraint "typeof(reported_balance_cents) = 'integer'", name: "reported_balance_cents_is_an_integer"
   end
 
+  create_table "sessions", force: :cascade do |t|
+    t.integer "user_id", null: false
+    t.string "ip_address"
+    t.string "user_agent"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["user_id"], name: "index_sessions_on_user_id"
+  end
+
+  create_table "users", force: :cascade do |t|
+    t.string "email_address", null: false
+    t.string "password_digest", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["email_address"], name: "index_users_on_email_address", unique: true
+  end
+
   add_foreign_key "accounts", "books"
   add_foreign_key "feed_entries", "accounts", column: ["account_id", "book_id"], primary_key: ["id", "book_id"]
   add_foreign_key "feed_entries", "books"
   add_foreign_key "feed_entries", "postings", column: ["posting_id", "account_id", "amount_cents"], primary_key: ["id", "account_id", "amount_cents"]
   add_foreign_key "journal_entries", "books"
+  add_foreign_key "oauth_access_grants", "oauth_applications", column: "application_id"
+  add_foreign_key "oauth_access_grants", "users", column: "resource_owner_id"
+  add_foreign_key "oauth_access_tokens", "oauth_applications", column: "application_id"
+  add_foreign_key "oauth_access_tokens", "users", column: "resource_owner_id"
   add_foreign_key "postings", "accounts", column: ["account_id", "book_id"], primary_key: ["id", "book_id"]
   add_foreign_key "postings", "books"
   add_foreign_key "postings", "journal_entries", column: ["journal_entry_id", "book_id"], primary_key: ["id", "book_id"]
   add_foreign_key "postings", "reconciliations", column: ["reconciliation_id", "account_id"], primary_key: ["id", "account_id"]
   add_foreign_key "reconciliations", "accounts"
+  add_foreign_key "sessions", "users"
 end

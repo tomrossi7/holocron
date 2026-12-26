@@ -1,11 +1,10 @@
 #!/usr/bin/env ruby
 require_relative "../config/application"
 
-# Queries can hold private financial details, so they aren't logged. An environment's
-# own settings can replace the first logger, so Active Record's is removed as well.
-Rails.application.config.logger = Logger.new(nil)
+# Queries can hold private financial details, so nothing is logged. Setting Rails.logger itself, not
+# config.logger, keeps an environment that logs to standard output from writing into the answer.
+Rails.logger = Logger.new(nil)
 Rails.application.initialize!
-ActiveRecord::Base.logger = nil
 
 # Neither mode creates a missing database.
 mode = CommandLine.writes?(ARGV) ? :readwrite : :readonly

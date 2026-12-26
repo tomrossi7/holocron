@@ -1,6 +1,7 @@
 ENV["RAILS_ENV"] ||= "test"
 require_relative "../config/environment"
 require "rails/test_help"
+require_relative "test_helpers/session_test_helper"
 
 module ActiveSupport
   class TestCase
@@ -23,5 +24,23 @@ module ActiveSupport
       error = assert_raises(ActiveRecord::StatementInvalid) { ApplicationRecord.transaction(requires_new: true, &change) }
       assert_match message, error.message
     end
+
+    # Has a class build this stand-in for as long as the block runs.
+    def with_new(klass, stand_in)
+      klass.define_singleton_method(:new) { |*, **| stand_in }
+      yield
+    ensure
+      klass.singleton_class.remove_method(:new)
+    end
+  end
+end
+
+class ActionDispatch::IntegrationTest
+  # Requests may only name the address Holocron is configured with.
+  setup { host! URI(Rails.configuration.x.url).authority }
+
+  def mcp(token, method, **params)
+    post mcp_path, params: { jsonrpc: "2.0", id: 1, method:, params: }, as: :json,
+      headers: { "Authorization" => "Bearer #{token}", "Accept" => "application/json, text/event-stream" }
   end
 end

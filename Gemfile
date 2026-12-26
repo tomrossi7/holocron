@@ -18,3 +18,8 @@ end
 
 # Wave imports; no longer part of Ruby's default gems
 gem "csv"
+
+# Sign-in, and the OAuth and MCP servers that let an assistant read the books
+gem "bcrypt", "~> 3.1"
+gem "doorkeeper", "~> 6.0"
+gem "mcp", "~> 1.15"
