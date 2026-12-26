@@ -139,11 +139,12 @@ The console is also where you manage logins and connections:
 user = User.find_by(email_address: "you@example.com")
 user.update!(password: "another long password")  # Change a password
 user.sessions.destroy_all                         # Sign out every browser
-user.access_tokens.each(&:revoke)                 # Disconnect every assistant
+user.access_grants.each(&:revoke)                 # Disconnect every assistant: revoke both of these
+user.access_tokens.each(&:revoke)
 user.destroy                                      # Remove the login, with its sessions and connections
 ```
 
-An assistant stays connected until you disconnect it. Changing a password doesn't.
+An assistant stays connected until you disconnect it. Changing a password doesn't. Disconnecting takes both lines because an approval is good for ten minutes before the assistant turns it into tokens, so revoking tokens alone would miss one you had just given.
 
 What an assistant asks is kept out of the logs, as it is on the command line, but it does pass through the company that runs the assistant.
 

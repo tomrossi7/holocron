@@ -19,14 +19,14 @@ module McpTools
   AS_OF = DATE.merge(description: "The balances at the end of this date, YYYY-MM-DD. Defaults to today.")
   FROM = DATE.merge(description: "The first date to include, YYYY-MM-DD.")
   TO = DATE.merge(description: "The last date to include, YYYY-MM-DD.")
-  SEARCH = { type: "string", description: "Only those whose description or notes contain this text. It doesn't look in account names. It ignores case, except in accented letters." }
+  SEARCH = { type: "string", maxLength: 200, description: "Only those whose description or notes contain this text. It doesn't look in account names. It ignores case, except in accented letters." }
   LIMIT = { type: "integer", minimum: 1, maximum: 200, default: 50, description: "How many to return." }
-  OFFSET = { type: "integer", minimum: 0, default: 0, description: "How many to skip. When an answer's next_offset isn't null, pass it here for the next page." }
+  OFFSET = { type: "integer", minimum: 0, maximum: 999_999_999, default: 0, description: "How many to skip. When an answer's next_offset isn't null, pass it here for the next page." }
 
   def self.tool(name, title, description, required: %w[ book ], **properties)
     MCP::Tool.define(name:, title:, description:, annotations: { read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false },
       input_schema: { type: "object", properties:, required: required.presence, additionalProperties: false }.compact) do |server_context:, **options|
-      McpTools.respond server_context[:answers].public_send(name, **McpTools.with_dates(options, properties))
+      McpTools.respond server_context[:answers].public_send(name, **McpTools.options(options, properties))
     rescue Answers::Error => error
       McpTools.respond({ error: error.message, **error.details }, error: true)
     end
@@ -34,11 +34,13 @@ module McpTools
 
   def self.respond(answer, error: false) = MCP::Tool::Response.new([ { type: "text", text: answer.to_json } ], error:)
 
-  def self.with_dates(options, properties)
-    dates = options.to_h { |name, value| [ name, properties.dig(name, :format) == "date" ? date(name, value) : value ] }
-    raise Answers::Error.new("from is after to") if dates[:from] && dates[:to] && dates[:from] > dates[:to]
+  # SQLite reads a null character as the end of a statement. A command line can't be given one, but JSON can.
+  def self.options(given, properties)
+    given.each { |name, value| raise Answers::Error.new("#{name} can't contain a null character") if value.try(:include?, "\0") }
+    options = given.to_h { |name, value| [ name, properties.dig(name, :format) == "date" ? date(name, value) : value ] }
+    raise Answers::Error.new("from is after to") if options[:from] && options[:to] && options[:from] > options[:to]
 
-    dates
+    options
   end
 
   def self.date(name, text)

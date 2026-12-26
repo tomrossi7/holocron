@@ -1,4 +1,5 @@
 require "test_helper"
+require "open3"
 
 class McpConnectionTest < ActionDispatch::IntegrationTest
   # The documents the two assistants publish, as fetched on 2026-12-26.
@@ -29,33 +30,38 @@ class McpConnectionTest < ActionDispatch::IntegrationTest
       assert_equal [ issuer, true, [ "S256" ] ], server.values_at("issuer", "client_id_metadata_document_supported", "code_challenge_methods_supported")
       assert_includes server["token_endpoint_auth_methods_supported"], "none"
 
-      published document do
-        get server["authorization_endpoint"], params: { client_id:, redirect_uri:, response_type: "code", state: "kept", resource:,
-          code_challenge: Base64.urlsafe_encode64(Digest::SHA256.digest(verifier), padding: false), code_challenge_method: "S256" }
-        assert_redirected_to new_session_url
+      secrets = [ verifier ]
+      log = logged do
+        published document do
+          get server["authorization_endpoint"], params: { client_id:, redirect_uri:, response_type: "code", state: "kept", resource:,
+            code_challenge: Base64.urlsafe_encode64(Digest::SHA256.digest(verifier), padding: false), code_challenge_method: "S256" }
+          assert_redirected_to new_session_url
 
-        post session_url, params: { email_address: users(:owner).email_address, password: "correct horse battery" }
-        follow_redirect!
-        assert_includes response.body, "#{URI(client_id).host}: #{document[:client_name]}"
+          post session_url, params: { email_address: users(:owner).email_address, password: "correct horse battery" }
+          follow_redirect!
+          assert_includes response.body, "#{URI(client_id).host}: #{document[:client_name]}"
 
-        submit_consent "Authorize"
-        callback = Rack::Utils.parse_query(URI(response.location).query)
-        assert_equal [ redirect_uri, issuer, "kept" ], [ response.location.split("?").first, *callback.values_at("iss", "state") ]
+          submit_consent "Authorize"
+          callback = Rack::Utils.parse_query(URI(response.location).query)
+          assert_equal [ redirect_uri, issuer, "kept" ], [ response.location.split("?").first, *callback.values_at("iss", "state") ]
 
-        post server["token_endpoint"], params: { grant_type: "authorization_code", code: callback.fetch("code"), redirect_uri:, client_id:, code_verifier: verifier, resource: }
-        token, refresh_token = response.parsed_body.fetch_values("access_token", "refresh_token")
-        assert_not Doorkeeper::AccessToken.exists?(token:) || Doorkeeper::AccessToken.exists?(refresh_token:)
+          post server["token_endpoint"], params: { grant_type: "authorization_code", code: callback.fetch("code"), redirect_uri:, client_id:, code_verifier: verifier, resource: }
+          token, refresh_token = response.parsed_body.fetch_values("access_token", "refresh_token")
+          assert_not Doorkeeper::AccessToken.exists?(token:) || Doorkeeper::AccessToken.exists?(refresh_token:)
+          secrets.push callback.fetch("code"), token, refresh_token
 
-        mcp token, "initialize", protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: assistant, version: "1" }
-        assert_equal "holocron", response.parsed_body.dig("result", "serverInfo", "name")
+          mcp token, "initialize", protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: assistant, version: "1" }
+          assert_equal "holocron", response.parsed_body.dig("result", "serverInfo", "name")
 
-        mcp token, "tools/call", name: "books"
-        assert_equal [ "Rental", "Studio" ], JSON.parse(response.parsed_body.dig("result", "content").sole["text"])["books"].pluck("name")
+          mcp token, "tools/call", name: "books"
+          assert_equal [ "Rental", "Studio" ], JSON.parse(response.parsed_body.dig("result", "content").sole["text"])["books"].pluck("name")
 
-        post server["token_endpoint"], params: { grant_type: "refresh_token", refresh_token:, client_id: }
-        mcp response.parsed_body.fetch("access_token"), "tools/list"
-        assert_equal McpTools::ALL.map(&:tool_name), response.parsed_body.dig("result", "tools").pluck("name")
+          post server["token_endpoint"], params: { grant_type: "refresh_token", refresh_token:, client_id: }
+          mcp response.parsed_body.fetch("access_token"), "tools/list"
+          assert_equal McpTools::ALL.map(&:tool_name), response.parsed_body.dig("result", "tools").pluck("name")
+        end
       end
+      assert_empty secrets.select { log.include?(it) }, "Secrets in the log"
     end
   end
 
@@ -76,6 +82,15 @@ class McpConnectionTest < ActionDispatch::IntegrationTest
 
     get oauth_authorization_url, params: request
     assert_select "form"
+  end
+
+  test "an address configured with a trailing slash is the same address" do
+    environment = { "HOLOCRON_URL" => "https://books.example/", "RAILS_ENV" => "production", "SECRET_KEY_BASE" => "x" * 64,
+      "RAILS_LOG_LEVEL" => "fatal", "DATABASE_URL" => "sqlite3:#{Book.connection_db_config.database}" }
+    output, status = Open3.capture2e(environment, Rails.root.join("bin/rails").to_s, "runner", "puts McpController::URL, Doorkeeper.config.issuer")
+
+    assert status.success?, output
+    assert_equal [ "https://books.example/mcp", "https://books.example" ], output.lines(chomp: true).last(2)
   end
 
   test "an address that asks to connect too often is turned away" do

@@ -25,23 +25,25 @@ class McpControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "what an assistant asks is kept out of the logs" do
-    log = StringIO.new
-    Rails.logger.broadcast_to(logger = ActiveSupport::Logger.new(log))
+    log = logged { mcp token, "tools/call", name: "entries", arguments: { book: "Studio", search: "zebra" } }
 
-    mcp token, "tools/call", name: "entries", arguments: { book: "Studio", search: "zebra" }
     assert_equal false, response.parsed_body.dig("result", "isError")
-    assert_match "McpController#handle", log.string
-    assert_no_match(/zebra|Studio/i, log.string)
-  ensure
-    Rails.logger.stop_broadcasting_to(logger)
+    assert_match "McpController#handle", log
+    assert_no_match(/zebra|Studio/i, log)
   end
 
-  test "a tool that breaks is reported, and the assistant isn't told why" do
+  test "a tool that breaks is reported, without what was asked reaching the assistant or the logs" do
     broken = Object.new
-    broken.define_singleton_method(:books) { raise "Secret detail" }
+    broken.define_singleton_method(:entries) { |search:, **| raise ActiveRecord::StatementInvalid, "database is locked: SELECT 1 WHERE description LIKE '%#{search}%'" }
 
-    assert_error_reported(RuntimeError) { with_new(Answers, broken) { mcp token, "tools/call", name: "books" } }
-    assert_no_match "Secret detail", response.body
+    log = logged do
+      assert_error_reported(ActiveRecord::StatementInvalid) do
+        with_new(Answers, broken) { mcp token, "tools/call", name: "entries", arguments: { book: "Studio", search: "zebra" } }
+      end
+    end
+
+    assert_match "ActiveRecord::StatementInvalid", log
+    assert_no_match(/zebra|locked/, log + response.body)
   end
 
   test "a connection that asks too often is turned away" do

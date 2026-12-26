@@ -4,9 +4,10 @@ class McpController < ActionController::API
   METADATA_URL = "#{Rails.configuration.x.url}/.well-known/oauth-protected-resource/mcp"
 
   # The gem answers a failed tool call itself, so the error never reaches the Rails error reporter on its own.
+  # The log gets where it broke but not the message, which can quote what was asked, as a failed query does.
   CONFIGURATION = MCP::Configuration.new(exception_reporter: ->(exception, _context) do
     unless exception.is_a?(MCP::Server::RequestHandlerError)
-      Rails.logger.error(exception.full_message(highlight: false))
+      Rails.logger.error([ "#{exception.class} in an MCP tool", *Rails.backtrace_cleaner.clean(exception.backtrace.to_a) ].join("\n  "))
       Rails.error.report(exception, handled: false, source: "mcp")
     end
   end)

@@ -39,6 +39,15 @@ class ActionDispatch::IntegrationTest
   # Requests may only name the address Holocron is configured with.
   setup { host! URI(Rails.configuration.x.url).authority }
 
+  def logged
+    log = StringIO.new
+    Rails.logger.broadcast_to(logger = ActiveSupport::Logger.new(log))
+    yield
+    log.string
+  ensure
+    Rails.logger.stop_broadcasting_to(logger)
+  end
+
   def mcp(token, method, **params)
     post mcp_path, params: { jsonrpc: "2.0", id: 1, method:, params: }, as: :json,
       headers: { "Authorization" => "Bearer #{token}", "Accept" => "application/json, text/event-stream" }
