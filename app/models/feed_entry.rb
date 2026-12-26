@@ -10,7 +10,7 @@ class FeedEntry < ApplicationRecord
 
   validates :date, :description, :source, :import_id, presence: true
   validates :amount_cents, numericality: { only_integer: true, other_than: 0 }
-  validate :account_is_an_asset_or_liability, if: :account
+  validate :account_is_externally_reported, if: :account
   validate :metadata_is_an_object
 
   validates :posting_id, uniqueness: { message: "is already matched to another feed entry" }, allow_nil: true
@@ -41,8 +41,8 @@ class FeedEntry < ApplicationRecord
   end
 
   private
-    def account_is_an_asset_or_liability
-      errors.add(:account, "must be an asset or a liability, because that's what sources report on") unless account.asset? || account.liability?
+    def account_is_externally_reported
+      errors.add(:account, "must be an asset or a liability, because that's what sources report on") unless account.externally_reported?
     end
 
     def posting_is_the_same_activity

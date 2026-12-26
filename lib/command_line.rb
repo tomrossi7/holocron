@@ -6,7 +6,7 @@ class CommandLine
   USAGE = {
     "books" => "",
     "accounts" => "--book BOOK [--as-of DATE]",
-    "entries" => "--book BOOK [--from DATE] [--to DATE] [--account ACCOUNT] [--unmatched] [--search TEXT] [--id ID] [--limit N] [--offset N]",
+    "entries" => "--book BOOK [--from DATE] [--to DATE] [--account ACCOUNT] [--unmatched] [--unreconciled] [--reconciliation ID] [--search TEXT] [--id ID] [--limit N] [--offset N]",
     "income-statement" => "--book BOOK --from DATE --to DATE",
     "balance-sheet" => "--book BOOK [--as-of DATE]",
     "post" => "--book BOOK < entry.json",
@@ -14,14 +14,17 @@ class CommandLine
     "feed-entries" => "--book BOOK [--from DATE] [--to DATE] [--account ACCOUNT] [--unmatched] [--search TEXT] [--id ID] [--metadata] [--limit N] [--offset N]",
     "import" => "--book BOOK --account ACCOUNT < feed.json",
     "match" => "--book BOOK --feed-entry ID --posting ID",
-    "unmatch" => "--book BOOK --feed-entry ID --posting ID"
+    "unmatch" => "--book BOOK --feed-entry ID --posting ID",
+    "reconciliations" => "--book BOOK [--account ACCOUNT] [--id ID] [--limit N] [--offset N]",
+    "reconcile" => "--book BOOK [--account ACCOUNT | --reconciliation ID] < reconciliation.json",
+    "remove-reconciliation" => "--book BOOK --reconciliation ID --version N"
   }
 
-  WRITES = %w[ post edit import match unmatch ]
+  WRITES = %w[ post edit import match unmatch reconcile remove-reconciliation ]
 
   HELP = <<~TEXT
     Holocron: double-entry accounting books. Output is JSON. Only post, edit,
-    import, match and unmatch change anything.
+    import, match, unmatch, reconcile and remove-reconciliation change anything.
 
     #{USAGE.map { |command, options| "  bin/holocron #{command} #{options}".rstrip }.join("\n")}
 
@@ -32,14 +35,17 @@ class CommandLine
                       up every year since the book began. Use income-statement to get
                       their activity for a period.
     entries           Journal entries with all their postings, oldest first. A matched posting
-                      has a feed_entry_id. With --account, also gives that account's total
-                      debits, total credits and net activity over every matching entry, not
-                      just this page. For a revenue or expense account, give --from too, or
-                      the totals run from the book's first entry. If next_offset isn't null,
-                      pass it as --offset for the next page. Add --unmatched to --account for
+                      has a feed_entry_id, and an accepted one a reconciliation_id.
+                      With --account, also gives that account's total debits, total credits
+                      and net activity over every matching entry, not just this page. For
+                      a revenue or expense account, give --from too, or the totals run from
+                      the book's first entry. If next_offset isn't null, pass it as --offset
+                      for the next page. Add --unmatched to --account for
                       only the entries with an unmatched posting in that account. The totals
-                      then count only the unmatched postings. Voided entries appear only
-                      with --id, marked voided, and never count in totals.
+                      then count only the unmatched postings. --unreconciled does the same
+                      for postings that aren't in a reconciliation, and --reconciliation
+                      for those in one. Voided entries appear only with --id, marked
+                      voided, and never count in totals.
     income-statement  Revenue, expenses and net income for a period, largest first.
     balance-sheet     Assets, liabilities, equity and their totals as of a date.
                       Both statements leave out accounts whose amount is zero.
@@ -57,6 +63,13 @@ class CommandLine
                       already stored. See below.
     match             Record that a feed entry and a posting are the same activity. See below.
     unmatch           Undo a match.
+    reconciliations   Each statement balance recorded for an account, what was accepted as
+                      cleared by then, and the difference, oldest first. With --id, also lists
+                      what was outstanding, a page at a time.
+    reconcile         Record what a statement says an account held, and which postings had
+                      cleared by then. Or change a reconciliation. See below.
+    remove-reconciliation
+                      Delete a reconciliation that has no postings left in it.
 
     BOOK and ACCOUNT are an exact name or an id. Dates are YYYY-MM-DD and inclusive.
     --as-of defaults to today, and --limit to 50. The fiscal year is the calendar year.
@@ -93,8 +106,8 @@ class CommandLine
                    plain. Required without a source_record.
 
     One transaction is one entry, however many accounts it's split across. A transfer
-    between two of your accounts is also one entry, though both banks report it. Use the
-    date the money left.
+    between two of your accounts is also one entry, though both banks report it. If they
+    give different dates, and that's all you know, use the earlier one.
     post refuses an external_id its source has already used. It also refuses an entry that
     puts the same amount in the same account as an existing one on the same date, or within
     5 days if the source is different, and shows what it found. If you've checked that
@@ -130,6 +143,9 @@ class CommandLine
     A posting that's matched to a feed entry keeps its id, account and amount, so its other
     side can be corrected without touching the match. To change the matched posting itself, or
     to void the entry, unmatch it first.
+    A posting in a reconciliation is kept the same way, and its entry can't be dated after the
+    statement. Detach it first, and attach it again afterwards. Nothing else needs detaching:
+    the other side, description, notes and a date up to the statement's can be corrected as they are.
     source, external_id, source_record and recorded_by say where the entry came from, and can't
     be edited.
     An edit changes past statements that include the entry. If one has already been given to
@@ -198,10 +214,68 @@ class CommandLine
     entry. Either way, report it. Don't take the match as proof of the new amount.
     unmatch needs the posting you expect to undo, and refuses if it's now matched to another.
     match and unmatch are safe to repeat.
+
+    Reconciling an account with a statement:
+
+      echo '{ "date": "2025-03-31", "reported_balance": "8412.55",
+        "source": "First Bank checking 1234, March 2025 statement",
+        "recorded_by": "Your name, and model if you are an AI",
+        "outstanding": [351, 362] }' |
+        bin/holocron reconcile --book "Example Co" --account "Checking"
+
+    A reconciliation records the balance someone else reported for an account on a date, and the
+    postings you accept as having cleared by then. difference is the reported balance less
+    everything accepted by that date, including in earlier reconciliations. 0.00 means it's
+    reconciled. Work through statements oldest first.
+    reported_balance  The closing balance, positive on the account's normal side. What's owed on
+                      a card is positive, and an overpaid card or overdrawn account is negative.
+    Then either of these. Both take posting ids, not entry ids:
+    outstanding    The postings that had not cleared, such as an uncashed check. Every other
+                   unreconciled posting dated by the statement is accepted, so this suits a first
+                   statement with years of history. [] means nothing is outstanding. It's refused
+                   unless the difference comes to 0.00.
+    postings       Only the postings that cleared, each with its entry's version, such as
+                   [ { "id": 345, "version": 0 } ]. This can leave a difference to work on later.
+
+    Compare postings with the statement line by line where you can. An agreeing total isn't
+    proof: two mistakes can cancel out, and an outstanding posting isn't one that happens to equal
+    the difference. If you can't explain a difference, report it. Don't post an entry to force it.
+    A posting dated after the statement can't be accepted, even if the source counted it. If the
+    entry's date is wrong, correct it. Otherwise leave it out and report it.
+    Matching is separate. Neither needs the other.
+
+    Changing a reconciliation:
+
+      echo '{ "version": 0, "detach": [345], "attach": [ { "id": 362, "version": 1 } ] }' |
+        bin/holocron reconcile --book "Example Co" --reconciliation 7
+      echo '{ "version": 1, "reported_balance": "8421.55" }' |
+        bin/holocron reconcile --book "Example Co" --reconciliation 7
+
+    version         The reconciliation's version when you read it. It goes up with every change, so
+                    each answer gives the next one. If it's out of date, nothing changes.
+                    remove-reconciliation takes it as --version.
+    attach, detach  Change which postings are accepted. All of it happens or none of it. detach is a
+                    list of ids. attach is like postings, with each entry's version. To correct
+                    an accepted posting: detach it, edit the entry, then attach it with the
+                    entry's new version.
+    date, reported_balance, source
+                    Correct what the statement says. The postings stay accepted.
+    The answer lists any other reconciliation whose difference changed. Check that they're where
+    you want them before you finish.
+    If you don't know whether a reconcile succeeded, look at what's recorded. The date and totals
+    can't tell you, because different postings can add up to the same amount. Compare the postings
+    in entries --reconciliation, or what was outstanding in reconciliations --id, with yours.
+
+    What a reconciliation shows about the past is limited. Being accepted by a date doesn't say
+    when something cleared, only that whoever recorded it judged that it had by then. Outstanding
+    means not accepted by that date, as the books stand now, and accepted_in names the later
+    reconciliation that accepted it. For any date without a reconciliation, the books can't say
+    what was outstanding.
   TEXT
 
   TEXT_FIELDS = %w[ date description source external_id source_record recorded_by notes ]
   EDIT_TEXT_FIELDS = %w[ date description notes edited_by ]
+  STATEMENT_FIELDS = %w[ date reported_balance source ]
   FEED_TEXT_FIELDS = %w[ date description external_id ]
 
   PROBLEM_HELP = {
@@ -273,6 +347,9 @@ class CommandLine
       when "feed-entries" then feed_entries
       when "import" then import
       when "match", "unmatch" then change_match(command)
+      when "reconciliations" then reconciliations
+      when "reconcile" then reconcile
+      when "remove-reconciliation" then remove_reconciliation
       end
     end
 
@@ -303,6 +380,9 @@ class CommandLine
         parser.on("--search TEXT")
         parser.on("--metadata")
         parser.on("--unmatched")
+        parser.on("--unreconciled")
+        parser.on("--reconciliation ID", /\A\d+\z/, &:to_i)
+        parser.on("--version N", /\A\d+\z/, &:to_i)
         parser.on("--id ID", /\A\d+\z/, &:to_i)
         parser.on("--feed-entry ID", /\A\d+\z/, &:to_i)
         parser.on("--posting ID", /\A\d+\z/, &:to_i)
@@ -342,11 +422,17 @@ class CommandLine
       entries = entries.where(date: @options[:from]..@options[:to]) if @options[:from] || @options[:to]
       entries = entries.search(@options[:search]) if @options[:search]
 
-      raise Error.new("entries --unmatched needs --account, because most accounts have no feed") if @options[:unmatched] && !@options[:account]
+      raise Error.new("Give either --unreconciled or --reconciliation, not both") if @options[:unreconciled] && @options[:reconciliation]
+      raise Error.new("entries --unmatched needs --account, because most accounts have no feed") if @options[:unmatched] && !@options[:account] && !@options[:reconciliation]
+      raise Error.new("entries --unreconciled needs --account, because most accounts have no statements") if @options[:unreconciled] && !@options[:account]
 
-      if @options[:account]
-        account = @options[:unmatched] ? account_with_feed : find(book.accounts, @options[:account])
-        postings = @options[:unmatched] ? account.postings.unmatched : account.postings
+      reconciliation = find_reconciliation if @options[:reconciliation]
+      if @options[:account] || reconciliation
+        account = reconciliation&.account || (@options[:unmatched] || @options[:unreconciled] ? account_others_report_on : find(book.accounts, @options[:account]))
+
+        postings = (reconciliation || account).postings
+        postings = postings.unreconciled if @options[:unreconciled]
+        postings = postings.unmatched if @options[:unmatched]
         entries = entries.where(id: postings.select(:journal_entry_id))
         postings = postings.where(journal_entry: entries.posted)
         totals = { account: { **reference(account), kind: account.kind,
@@ -354,13 +440,17 @@ class CommandLine
           net_activity: money(account.on_normal_side(postings.sum(:amount_cents))) } }
       end
 
+      totals[:reconciliation] = { id: reconciliation.id, version: reconciliation.lock_version } if reconciliation
+
       respond from: @options[:from], to: @options[:to], **totals.to_h, **matching(entries),
         entries: page(entries).preload(postings: [ :account, :feed_entry ]).map { entry(it) }
     end
 
-    def matching(entries)
-      count, next_offset = entries.count, offset + limit
-      { matching_entries: count, next_offset: (next_offset if next_offset < count) }
+    def matching(entries) = paging(:matching_entries, entries)
+
+    def paging(name, records)
+      count, next_offset = records.count, offset + limit
+      { name => count, next_offset: (next_offset if next_offset < count) }
     end
 
     def page(entries) = entries.order(:date, :id).limit(limit).offset(offset)
@@ -377,7 +467,7 @@ class CommandLine
     def posting(posting)
       side = posting.amount_cents.negative? ? :credit : :debit
       { id: posting.id, account: posting.account.name, side => money(posting.amount_cents.abs), description: posting.description,
-        feed_entry_id: posting.feed_entry&.id }.compact
+        feed_entry_id: posting.feed_entry&.id, reconciliation_id: posting.reconciliation_id }.compact
     end
 
     def income_statement
@@ -557,7 +647,7 @@ class CommandLine
     def import
       ensure_writable "import"
 
-      account = account_with_feed
+      account = account_others_report_on
       fields = object(read_json("the batch"), "the batch", %w[ source feed_entries ])
       source, rows = text("source", fields["source"]), fields["feed_entries"]
       raise Error.new("source can't be blank") if source.blank?
@@ -605,12 +695,11 @@ class CommandLine
         })
     end
 
-    def account_with_feed
+    def account_others_report_on
       account = find(book.accounts, @options[:account])
-      unusable = FeedEntry.new(account:).tap(&:validate).errors.full_messages_for(:account).first
-      raise Error.new(unusable, accounts: book.accounts.where(kind: %w[ asset liability ]).order(:name).pluck(:name)) if unusable
+      return account if account.externally_reported?
 
-      account
+      raise Error.new("Account must be an asset or a liability, because that's what sources report on", accounts: book.accounts.externally_reported.order(:name).pluck(:name))
     end
 
     # The transaction takes SQLite's write lock first, so what's found is still there to change.
@@ -627,6 +716,158 @@ class CommandLine
 
         respond "#{command}ed": records
       end
+    end
+
+    # One transaction, so every figure describes the same moment.
+    def reconciliations
+      Reconciliation.transaction do
+        next outstanding(find_reconciliation(@options[:id])) if @options[:id]
+
+        found = book.reconciliations
+        found = found.where(account: find(book.accounts, @options[:account])) if @options[:account]
+        respond **paging(:matching_reconciliations, found), reconciliations: page(found).preload(:account).map { reconciliation(it) }
+      end
+    end
+
+    def outstanding(reconciliation)
+      postings = reconciliation.outstanding
+      respond reconciliation: reconciliation(reconciliation), **paging(:matching_postings, postings),
+        outstanding: postings.preload(:journal_entry, :reconciliation, :feed_entry, :account).order("journal_entries.date", :id).limit(limit).offset(offset).map { |posting|
+          entry = posting.journal_entry
+          { entry_id: entry.id, version: entry.lock_version, date: entry.date, description: entry.description, posting: posting(posting).except(:reconciliation_id),
+            accepted_in: (posting.reconciliation.slice(:id, :date) if posting.reconciliation) }.compact
+        }
+    end
+
+    def reconciliation(reconciliation)
+      accepted = reconciliation.accepted_balance
+      { id: reconciliation.id, version: reconciliation.lock_version, account: reconciliation.account.name, date: reconciliation.date, reported_balance: money(reconciliation.reported_balance_cents),
+        source: reconciliation.source, recorded_by: reconciliation.recorded_by, recorded_at: reconciliation.created_at,
+        changed_at: (reconciliation.updated_at if reconciliation.updated_at != reconciliation.created_at),
+        postings: reconciliation.postings.count, accepted_balance: money(accepted), difference: money(reconciliation.difference(accepted:)),
+        book_balance: money(reconciliation.account.balance(reconciliation.date)),
+        outstanding: { postings: reconciliation.outstanding.count, total: money(reconciliation.outstanding_balance) } }.compact
+    end
+
+    def reconcile
+      ensure_writable "reconcile"
+      raise Error.new("reconcile needs --account to record a statement, or --reconciliation to change one, and not both") unless @options.key?(:account) ^ @options.key?(:reconciliation)
+
+      fields = read_json("the reconciliation")
+      Reconciliation.transaction { @options[:account] ? record_reconciliation(fields) : change_reconciliation(fields) }
+    rescue OptionParser::InvalidArgument => error
+      raise Error.new("Can't read the reconciliation: #{error.message}")
+    end
+
+    def record_reconciliation(fields)
+      object(fields, "the reconciliation", STATEMENT_FIELDS + %w[ recorded_by postings outstanding ])
+      raise Error.new("Say what had cleared, with either postings or outstanding") unless fields.key?("postings") ^ fields.key?("outstanding")
+
+      account = account_others_report_on
+      reconciliation = Reconciliation.new(account:, **statement(fields), recorded_by: text("recorded_by", fields["recorded_by"]))
+      chosen = fields.key?("postings") ? { postings: versions("postings", fields["postings"]) } : { all_except: posting_ids("outstanding", fields["outstanding"]) }
+      raise Error.new("reported_balance must be given") unless reconciliation.reported_balance_cents
+
+      raise Error.new("Nothing was recorded. #{reconciliation.errors.full_messages.to_sentence}.", **reconciliation_conflicts(reconciliation)) unless reconciliation.record(**chosen)
+
+      respond recorded: reconciliation(reconciliation), **other_differences_changed(reconciliation)
+    end
+
+    def change_reconciliation(fields)
+      object(fields, "the change", %w[ version attach detach ] + STATEMENT_FIELDS)
+      raise Error.new("version must be a whole number, as reconciliations shows it") unless fields["version"].is_a?(Integer)
+      membership, corrections = fields.slice("attach", "detach"), fields.slice(*STATEMENT_FIELDS)
+      raise Error.new("Send either attach and detach, or what to correct: date, reported_balance or source") unless membership.any? ^ corrections.any?
+
+      version = fields["version"]
+      at_version(version) do |reconciliation|
+        done = membership.any? ? reconciliation.change_postings(version:, **postings_to_change(membership)) : reconciliation.correct(version:, **statement(corrections))
+        raise Error.new("Nothing was changed. #{reconciliation.errors.full_messages.to_sentence}.", reconciliation: reconciliation(reconciliation)) unless done
+
+        respond changed: reconciliation(reconciliation), **other_differences_changed(reconciliation)
+      end
+    end
+
+    def postings_to_change(fields)
+      { attach: versions("attach", fields.fetch("attach", [])), detach: posting_ids("detach", fields.fetch("detach", [])) }
+    end
+
+    def remove_reconciliation
+      ensure_writable "remove-reconciliation"
+
+      Reconciliation.transaction do
+        at_version(@options[:version]) do |reconciliation|
+          summary = reconciliation(reconciliation)
+          next respond(removed: summary) if reconciliation.remove(version: @options[:version])
+
+          raise Error.new("Nothing was removed. Reconciliation #{reconciliation.id} still has postings in it. Detach them first, or if only the balance, date or source is wrong, correct that instead.",
+            reconciliation: summary, help: "entries --reconciliation #{reconciliation.id} lists them")
+        end
+      end
+    end
+
+    def at_version(version)
+      reconciliation = find_reconciliation
+      yield reconciliation
+    rescue ActiveRecord::StaleObjectError
+      raise Error.new("Nothing was changed. The reconciliation is at version #{reconciliation.lock_version}, not #{version}.", reconciliation: reconciliation(reconciliation),
+        help: "It changed after you read it. That could have been your own request or someone else's, and the totals can't tell you which. " \
+          "Look at its postings with entries --reconciliation #{reconciliation.id}. If it still needs changing, use version #{reconciliation.lock_version}.")
+    end
+
+    def other_differences_changed(reconciliation)
+      changed = reconciliation.affected_differences.map { |change|
+        { **change.reconciliation.slice(:id, :date).symbolize_keys, difference_before: money(change.before), difference: money(change.after) }
+      }
+      changed.any? ? { other_differences_changed: changed } : {}
+    end
+
+    def reconciliation_conflicts(reconciliation)
+      if reconciliation.errors.of_kind?(:date, :taken)
+        recorded = reconciliation.account.reconciliations.find_by!(date: reconciliation.date)
+        { already_recorded: reconciliation(recorded),
+          help: "This date already has a reconciliation. It may not be yours, even if the totals match, because different postings can add up to the same amount. " \
+            "Compare its postings with the ones you meant to accept, using entries --reconciliation #{recorded.id}. Or compare what was outstanding, using reconciliations --id #{recorded.id}. " \
+            "To change it, use reconcile --reconciliation #{recorded.id} with its version" }
+      elsif difference = reconciliation.errors.where(:base, :difference).first
+        { difference: money(difference.options[:cents]), reported_balance: money(reconciliation.reported_balance_cents), book_balance: money(reconciliation.account.balance(reconciliation.date)),
+          help: "Find what explains the difference: a posting that hadn't cleared, a mistake in an entry, or a transaction that's missing. " \
+            "If something was posted since you looked, entries --unreconciled shows it. A posting that's already in a later reconciliation isn't accepted by this one. To record the statement with a difference, list what cleared in postings" }
+      else
+        {}
+      end
+    end
+
+    def find_reconciliation(id = @options[:reconciliation])
+      reconciliation = book.reconciliations.find_by(id:) || raise(Error.new("No reconciliation in this book has the id #{id}"))
+      return reconciliation unless @options[:account] && find(book.accounts, @options[:account]) != reconciliation.account
+
+      raise Error.new("Reconciliation #{id} is for #{reconciliation.account.name}")
+    end
+
+    def statement(fields)
+      { date: (date(fields["date"].to_s) if fields.key?("date")), reported_balance_cents: (balance(fields["reported_balance"]) if fields.key?("reported_balance")),
+        source: text("source", fields["source"]) }.select { |name, _| fields.key?(name.to_s.delete_suffix("_cents")) }
+    end
+
+    def balance(amount)
+      return amount.delete(".").to_i if amount.is_a?(String) && amount.match?(/\A-?\d{1,13}\.\d\d\z/)
+
+      raise Error.new("reported_balance must be text with two decimals, such as \"8412.55\" or \"-25.00\"")
+    end
+
+    def versions(name, postings)
+      valid = postings.is_a?(Array) && postings.all? { it.is_a?(Hash) && it.keys.sort == %w[ id version ] && it.values.all?(Integer) }
+      raise Error.new("#{name} must be a list of postings, each with its id and its entry's version, such as { \"id\": 345, \"version\": 0 }") unless valid
+
+      posting_ids(name, postings.pluck("id")).zip(postings.pluck("version")).to_h
+    end
+
+    def posting_ids(name, ids)
+      raise Error.new("#{name} must be a list of posting ids") unless ids.is_a?(Array) && ids.all?(Integer)
+      raise Error.new("Each posting can appear only once in #{name}") unless ids.uniq.size == ids.size
+
+      ids
     end
 
     def money_in_and_out(money_in, money_out) = { money_in: money(money_in), money_out: money(-money_out) }

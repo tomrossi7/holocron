@@ -2,7 +2,7 @@
 
 An open-source, agent-native bookkeeping application. **Your books. Your data. Your agent.**
 
-So far it has a double-entry ledger, a place to keep what banks and other sources report, and a command line that lets an AI agent use both and match one to the other.
+So far it has a double-entry ledger, a place to keep what banks and other sources report, and a command line that lets an AI agent use both, match one to the other, and reconcile accounts with their statements.
 
 ## Setup
 
@@ -29,9 +29,11 @@ bin/holocron feed-entries --book "My books" --account Checking --from 2026-01-01
 bin/holocron import --book "My books" --account Checking < feed.json
 bin/holocron match --book "My books" --feed-entry 12 --posting 345
 bin/holocron unmatch --book "My books" --feed-entry 12 --posting 345
+bin/holocron reconcile --book "My books" --account Checking < reconciliation.json
+bin/holocron reconciliations --book "My books" --account Checking
 ```
 
-Only `post` and `edit` can change your books. `import` adds feed entries, and `match` and `unmatch` connect them to postings. To let an agent read and nothing else, set `HOLOCRON_READ_ONLY=1` where the agent can't unset it, or allow it only the other commands.
+Only `post` and `edit` can change your books. `import` adds feed entries, `match` and `unmatch` connect them to postings, and `reconcile` and `remove-reconciliation` record how accounts compare with their statements. To let an agent read and nothing else, set `HOLOCRON_READ_ONLY=1` where the agent can't unset it, or allow it only the other commands.
 
 The reading commands open the database read-only. That needs a database in SQLite's WAL mode, which Rails sets the first time it opens one. For a backup in another mode, run `bin/rails runner Book.count` on it once first. That covers `bin/holocron` only. An agent that can run other programs could still open the database another way, so limit it to `bin/holocron`.
 
@@ -85,6 +87,26 @@ A match is a feed entry's `posting_id`, so whatever has no match is found by loo
 
 Whatever an agent reads goes to the company that runs its model, unless the model runs on your own computer.
 
+### Reconciling
+
+A reconciliation records the balance reported for an account on a date. Each associated posting identifies activity accepted as having cleared by that date. Holocron calculates whether the cumulative accepted activity agrees with the reported balance. A difference of zero means the account is reconciled. The agent judges what has cleared and whether the work is complete.
+
+`reconcile` takes the statement's date, balance and source, and what had cleared, in one of two ways:
+
+- **What was outstanding.** Everything else up to that date is accepted, so a first statement can cover years of history. Nobody has chosen those postings one by one, so it's refused unless the difference is zero.
+- **What cleared, posting by posting.** This can be saved with a difference. Each posting comes with its entry's version, so an agent can't accept one that has changed since it looked.
+
+After that:
+
+- **An accepted posting is protected, even if there's a difference.** Its amount and account can't change, and its entry can't be voided or dated after the statement. To correct it, detach it, edit it and attach it again. Everything else about the entry can be edited.
+- **Nothing is locked.** Entries can still be added or edited in a period that's been reconciled. Differences are calculated when you ask, so a change to an old statement shows in later ones.
+- **A mistyped statement is corrected in place.** Its postings stay accepted. Only a reconciliation with no postings can be removed.
+- **Changing or removing one takes the version you read.** The version goes up with every change, including to its postings, so nobody replaces work they haven't seen. This is Rails' optimistic locking, as for `edit`.
+- **The same date and totals don't mean the same postings.** Two equal deposits can be swapped without changing either. After a lost answer, compare the postings.
+- **It doesn't say when something cleared.** Accepted means someone judged that it had cleared by that date. Outstanding means it wasn't accepted by then, as the books stand now. For a date that has no reconciliation, the books can't say what was outstanding.
+- **An agreeing total isn't proof.** Two mistakes can cancel out. `recorded_by` names who recorded the statement, and there's no record of who changed it or its postings later.
+- **A posting dated after the statement can't be accepted.** Banks can date the two sides of a transfer differently. If those two dates are all you know, use the earlier one for the entry.
+
 ## Using the ledger
 
 A `Book` is one set of financial records. It has `Account`s and `JournalEntry` records, and each entry has `Posting`s to accounts.
@@ -124,6 +146,7 @@ An account's kind is asset, liability, equity, revenue or expense, and can't cha
 
 - **Entries balance.** An entry needs at least two postings that add up to zero. The model checks this on every save, and postings are saved only with their entry. Voided entries don't count in balances and statements.
 - **Books stay separate.** Foreign keys that include the book stop an entry from using another book's account.
+- **Accepted activity stays put.** A posting in a reconciliation keeps its account and amount until it's detached. The models check this. The database checks only that the account is the same.
 - **Every edit is deliberate.** It names the editor and the version being edited. An entry's book, its source and who recorded it can't change. Neither can an account's kind, because that would rewrite past statements.
 - **Statements come from the ledger.** Nothing stores a balance. Books are never closed: the balance sheet works out retained and current-year earnings when you ask for it.
 
@@ -131,11 +154,11 @@ Holocron assumes US dollars and a calendar fiscal year. It records what you post
 
 ## Database requirements
 
-SQLite is Holocron's supported database, so your books are one file that you own. The models keep the accounting rules. Foreign keys, unique indexes and checks in `db/schema.rb` back them up where they can: books stay separate, a source's id is used once, cents are whole, and a match has the same account and amount.
+SQLite is Holocron's supported database, so your books are one file that you own. The models keep the accounting rules. Foreign keys, unique indexes and checks in `db/schema.rb` back them up where they can: books stay separate, a source's id is used once, cents are whole, a match has the same account and amount, and a reconciliation has postings from its own account.
 
 **Change your books only through Holocron.** The database can't tell whether an entry balances, so another program could unbalance one without anything noticing. SQLite also checks foreign keys only when a connection turns them on. Rails does; other tools may not.
 
-Recording depends on SQLite letting one connection write at a time. `post` looks for similar entries and then saves. Rails takes the write lock before the check, so two agents can't both record the same transaction. `edit`, `import`, `match` and `unmatch` work the same way. A database that allows several writers would need to lock the book first.
+Recording depends on SQLite letting one connection write at a time. `post` looks for similar entries and then saves. Rails takes the write lock before the check, so two agents can't both record the same transaction. `edit`, `import`, `match`, `unmatch` and `reconcile` work the same way. A database that allows several writers would need to lock the book first.
 
 ## Checking it against Wave
 

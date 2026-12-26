@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_26_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_26_130000) do
   create_table "accounts", force: :cascade do |t|
     t.integer "book_id", null: false
     t.string "name", null: false
@@ -79,11 +79,27 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_120000) do
     t.integer "account_id", null: false
     t.bigint "amount_cents", null: false
     t.string "description"
+    t.integer "reconciliation_id"
     t.index ["account_id"], name: "index_postings_on_account_id"
     t.index ["book_id"], name: "index_postings_on_book_id"
     t.index ["id", "account_id", "amount_cents"], name: "index_postings_on_id_and_account_id_and_amount_cents", unique: true
     t.index ["journal_entry_id"], name: "index_postings_on_journal_entry_id"
+    t.index ["reconciliation_id"], name: "index_postings_on_reconciliation_id"
     t.check_constraint "typeof(amount_cents) = 'integer'", name: "amount_cents_is_an_integer"
+  end
+
+  create_table "reconciliations", force: :cascade do |t|
+    t.integer "account_id", null: false
+    t.date "date", null: false
+    t.bigint "reported_balance_cents", null: false
+    t.string "source", null: false
+    t.string "recorded_by", null: false
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["account_id", "date"], name: "index_reconciliations_on_account_id_and_date", unique: true
+    t.index ["id", "account_id"], name: "index_reconciliations_on_id_and_account_id", unique: true
+    t.check_constraint "typeof(reported_balance_cents) = 'integer'", name: "reported_balance_cents_is_an_integer"
   end
 
   add_foreign_key "accounts", "books"
@@ -94,4 +110,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_120000) do
   add_foreign_key "postings", "accounts", column: ["account_id", "book_id"], primary_key: ["id", "book_id"]
   add_foreign_key "postings", "books"
   add_foreign_key "postings", "journal_entries", column: ["journal_entry_id", "book_id"], primary_key: ["id", "book_id"]
+  add_foreign_key "postings", "reconciliations", column: ["reconciliation_id", "account_id"], primary_key: ["id", "account_id"]
+  add_foreign_key "reconciliations", "accounts"
 end

@@ -302,7 +302,8 @@ class CommandLineTest < ActiveSupport::TestCase
   test "writing can be turned off" do
     with_copied_database do |database|
       pair = [ "--book", "Studio", "--feed-entry", "1", "--posting", "1" ]
-      { [ "post", "--book", "Studio" ] => SUBMISSION, [ "edit", "--book", "Studio" ] => { "id" => 1 }, [ "import", "--book", "Studio", "--account", "Checking" ] => BATCH, [ "match", *pair ] => nil, [ "unmatch", *pair ] => nil }.each do |arguments, input|
+      { [ "post", "--book", "Studio" ] => SUBMISSION, [ "edit", "--book", "Studio" ] => { "id" => 1 }, [ "import", "--book", "Studio", "--account", "Checking" ] => BATCH, [ "match", *pair ] => nil, [ "unmatch", *pair ] => nil,
+        [ "reconcile", "--book", "Studio", "--account", "Checking" ] => STATEMENT, [ "remove-reconciliation", "--book", "Studio", "--reconciliation", "1", "--version", "0" ] => nil }.each do |arguments, input|
         _, errors, status = run_executable(*arguments, database:, stdin_data: input.to_json, environment: { "HOLOCRON_READ_ONLY" => "1" })
 
         assert_equal 1, status.exitstatus
@@ -313,9 +314,11 @@ class CommandLineTest < ActiveSupport::TestCase
 
   test "commands that read open the database read-only" do
     with_copied_database do |database|
+      assert run_executable("reconciliations", "--book", "Studio", database:).last.success?
       system "sqlite3", database, "PRAGMA journal_mode = DELETE", out: File::NULL, exception: true
 
       assert_no_changes(-> { File.binread(database) }) { run_executable("books", database:) }
+      assert_not run_executable("reconciliations", "--book", "Studio", database:).last.success?
     end
   end
 
@@ -510,6 +513,144 @@ class CommandLineTest < ActiveSupport::TestCase
     end
   end
 
+  test "a first statement is reconciled by naming what's outstanding, and refused with the difference until it agrees" do
+    check = holocron("entries", "--book", "Studio", "--account", "Checking", "--from", "2024-03-10", "--to", "2024-03-10")["entries"].sole["postings"].find { it["account"] == "Checking" }["id"]
+    refused = reconcile_error(STATEMENT.merge("outstanding" => []))
+    assert_equal [ "800.00", "59800.00", "59000.00" ], refused.values_at("difference", "reported_balance", "book_balance")
+    assert_equal 0, holocron("reconciliations", "--book", "Studio")["matching_reconciliations"]
+
+    recorded = reconcile(STATEMENT.merge("outstanding" => [ check ]))["recorded"]
+    assert_equal [ "Checking", "2024-12-31", "59800.00", "59800.00", "0.00", "59000.00", 3, { "postings" => 1, "total" => "-800.00" } ],
+      recorded.values_at("account", "date", "reported_balance", "accepted_balance", "difference", "book_balance", "postings", "outstanding")
+    assert_equal [ recorded ], holocron("reconciliations", "--book", "Studio", "--account", "Checking")["reconciliations"]
+  end
+
+  test "a date that's already reconciled is refused without saying whose request did it, even when the totals are the same" do
+    postings = [ { "account" => "Checking", "debit" => "500.00" }, { "account" => "Subscriptions", "credit" => "500.00" } ]
+    first, second = [ "2025-02-03", "2025-02-10" ].map { |date| holocron("post", "--book", "Studio", input: SUBMISSION.merge("external_id" => date, "date" => date, "postings" => postings))["posted"]["postings"].first["id"] }
+    statement = STATEMENT.merge("date" => "2025-02-28", "reported_balance" => "500.00")
+    someone_elses = reconcile(statement.merge("postings" => [ { "id" => first, "version" => 0 } ]))["recorded"]
+
+    refused = reconcile_error(statement.merge("postings" => [ { "id" => second, "version" => 0 } ]))
+    assert_equal someone_elses, refused["already_recorded"]
+    assert_no_match(/succeeded/, refused.to_json)
+    assert_match "may not be yours, even if the totals match", refused["help"]
+    assert_match "entries --reconciliation #{someone_elses["id"]}", refused["help"]
+    accepted = holocron("entries", "--book", "Studio", "--reconciliation", someone_elses["id"].to_s)["entries"].sole["postings"]
+    assert_equal first, accepted.find { it["reconciliation_id"] }["id"]
+  end
+
+  test "entries can be limited to what's in a reconciliation, or in none" do
+    january = reconcile(STATEMENT.merge("date" => "2024-01-31", "reported_balance" => "59700.00", "outstanding" => []))["recorded"]["id"].to_s
+    checking = [ "entries", "--book", "Studio", "--account", "Checking" ]
+
+    accepted, left = holocron("entries", "--book", "Studio", "--reconciliation", january), holocron(*checking, "--unreconciled")
+    assert_equal [ [ 2, "59700.00" ], [ 3, "-707.00" ] ], [ accepted, left ].map { [ it["matching_entries"], it["account"]["net_activity"] ] }
+    assert_equal({ "id" => january.to_i, "version" => 0 }, accepted["reconciliation"])
+    assert_equal january.to_i, accepted["entries"].first["postings"].find { it["account"] == "Checking" }["reconciliation_id"]
+    assert_equal 2, holocron("entries", "--book", "Studio", "--reconciliation", january, "--unmatched")["matching_entries"]
+    [ [ "entries", "--reconciliation", january ], [ "reconciliations", "--id", january ] ].each { |command, *options| assert_match "for Checking", error(command, "--book", "Studio", "--account", "Savings", *options)["error"] }
+    assert_match "needs --account", error("entries", "--book", "Studio", "--unreconciled")["error"]
+    assert_match "not both", error(*checking, "--unreconciled", "--reconciliation", january)["error"]
+    assert_includes error("entries", "--book", "Studio", "--account", "Hosting", "--unreconciled")["accounts"], "Checking"
+  end
+
+  test "an accepted posting is corrected by detaching it, and every affected statement is shown" do
+    january = reconcile(STATEMENT.merge("date" => "2024-01-31", "reported_balance" => "59700.00", "outstanding" => []))["recorded"]["id"]
+    december = reconcile(STATEMENT.merge("reported_balance" => "59000.00", "outstanding" => []))["recorded"]["id"]
+    entry = holocron("entries", "--book", "Studio", "--from", "2024-01-10", "--to", "2024-01-10")["entries"].sole
+    posting = entry["postings"].first["id"]
+    assert_match "reconciliation #{january}", error("edit", "--book", "Studio", input: { "id" => entry["id"], "version" => 0, "edited_by" => "Test agent", "voided" => true })["error"]
+
+    response = reconcile({ "version" => 0, "detach" => [ posting ] }, "--reconciliation", january)
+    assert_equal "9700.00", response["changed"]["difference"]
+    assert_equal [ { "id" => december, "date" => "2024-12-31", "difference_before" => "0.00", "difference" => "9700.00" } ], response["other_differences_changed"]
+
+    edited = edit("id" => entry["id"], "version" => 0, "edited_by" => "Test agent", "description" => "Client payment")
+    assert_match "version 1, not 0", reconcile_error({ "version" => 1, "attach" => [ { "id" => posting, "version" => 0 } ] }, "--reconciliation", january)["error"]
+    assert_equal "0.00", reconcile({ "version" => 1, "attach" => [ { "id" => posting, "version" => edited["version"] } ] }, "--reconciliation", january)["changed"]["difference"]
+    assert_match "already in this reconciliation", reconcile_error({ "version" => 2, "attach" => [ { "id" => posting, "version" => edited["version"] } ] }, "--reconciliation", january)["error"]
+  end
+
+  test "a reconciliation lists what was outstanding, and which one accepted it later" do
+    postings = holocron("entries", "--book", "Studio", "--account", "Checking")["entries"].map { |entry| { "id" => entry["postings"].find { it["account"] == "Checking" }["id"], "version" => entry["version"] } }
+    december = reconcile(STATEMENT.merge("postings" => postings.first(2)))["recorded"]["id"]
+    january = reconcile(STATEMENT.merge("date" => "2025-01-31", "postings" => postings[2, 1]))["recorded"]["id"]
+    assert_match "later reconciliation", reconcile_error(STATEMENT.merge("date" => "2024-03-31", "reported_balance" => "58900.00", "outstanding" => []))["help"]
+    earlier = reconcile(STATEMENT.merge("date" => "2024-06-30", "postings" => postings[3, 1]))
+    assert_equal [ december, january ], earlier["other_differences_changed"].pluck("id")
+    reconcile({ "version" => 0, "detach" => [ postings[3]["id"] ] }, "--reconciliation", earlier["recorded"]["id"])
+
+    response = holocron("reconciliations", "--book", "Studio", "--id", december.to_s, "--limit", "1")
+    assert_equal [ 2, 1 ], response.values_at("matching_postings", "next_offset")
+    assert_equal({ "id" => january, "date" => "2025-01-31" }, response["outstanding"].sole["accepted_in"])
+    assert_not holocron("reconciliations", "--book", "Studio", "--id", december.to_s, "--offset", "1")["outstanding"].sole.key?("accepted_in")
+  end
+
+  test "a reconciliation is corrected, changed and removed only at the version that was read" do
+    card = reconcile(STATEMENT.merge("reported_balance" => "25.00", "postings" => []), "--account", "Credit card")["recorded"]
+    correction = { "version" => card["version"], "reported_balance" => "-25.00" }
+    remove = ->(version) { [ "remove-reconciliation", "--book", "Studio", "--reconciliation", card["id"].to_s, "--version", version.to_s ] }
+
+    corrected = reconcile(correction, "--reconciliation", card["id"])["changed"]
+    assert_equal [ 1, "-25.00" ], corrected.values_at("version", "difference")
+    assert corrected.key?("changed_at")
+    [ reconcile_error(correction, "--reconciliation", card["id"]), reconcile_error({ "version" => 0, "detach" => [] }, "--reconciliation", card["id"]), error(*remove.(0)) ].each do |refused|
+      assert_match "at version 1, not 0", refused["error"]
+      assert_equal corrected, refused["reconciliation"]
+      assert_match "entries --reconciliation #{card["id"]}", refused["help"]
+      assert_no_match(/succeeded/, refused["help"])
+    end
+    assert_equal card["id"], holocron(*remove.(1))["removed"]["id"]
+
+    checking = reconcile(STATEMENT.merge("reported_balance" => "59000.00", "outstanding" => []))["recorded"]["id"].to_s
+    assert_match "Detach them first", error("remove-reconciliation", "--book", "Studio", "--reconciliation", checking, "--version", "0")["error"]
+  end
+
+  test "mistakes in a reconciliation are explained, and nothing is recorded" do
+    {
+      STATEMENT => "either postings or outstanding",
+      STATEMENT.merge("outstanding" => [], "postings" => []) => "either postings or outstanding",
+      STATEMENT.merge("outstanding" => [ 0 ]) => "Posting 0 isn't one of this account's",
+      STATEMENT.merge("outstanding" => [ 1, 1 ]) => "only once",
+      STATEMENT.merge("postings" => [ 1 ]) => "entry's version",
+      STATEMENT.merge("postings" => [], "reported_balance" => 59000.0) => "two decimals",
+      STATEMENT.merge("postings" => [], "date" => "12/31/2024") => "YYYY-MM-DD",
+      STATEMENT.merge("postings" => []).except("date") => "Date can't be blank",
+      STATEMENT.merge("postings" => []).except("reported_balance") => "reported_balance must be given",
+      STATEMENT.merge("postings" => [], "recorded_by" => " ") => "Recorded by can't be blank",
+      STATEMENT.merge("postings" => [], "notes" => "x") => "Unknown field"
+    }.each { |statement, message| assert_match message, reconcile_error(statement)["error"] }
+    reconcile_error(STATEMENT.merge("postings" => []), "--account", "Hosting").then do |refused|
+      assert_match "asset or a liability", refused["error"]
+      assert_includes refused["accounts"], "Checking"
+    end
+    assert_match "not both", reconcile_error(STATEMENT, "--account", "Checking", "--reconciliation", 1)["error"]
+    assert_equal 0, Reconciliation.count
+
+    id = reconcile(STATEMENT.merge("postings" => []))["recorded"]["id"]
+    {
+      {} => "version must be", { "version" => "0", "attach" => [] } => "version must be", { "version" => 0 } => "Send either",
+      { "version" => 0, "attach" => [], "reported_balance" => "1.00" } => "Send either", { "version" => 0, "recorded_by" => "Grace" } => "Unknown field"
+    }.each { |change, message| assert_match message, reconcile_error(change, "--reconciliation", id)["error"] }
+    assert_match "No reconciliation in this book", error("reconcile", "--book", "Rental", "--reconciliation", id.to_s, input: { "version" => 0, "attach" => [] })["error"]
+  end
+
+  test "an edit and an acceptance at once can't leave an accepted posting changed" do
+    with_copied_database do |database|
+      entry = { "date" => "2024-01-02", "description" => "Repair", "recorded_by" => "Test agent", "notes" => "Receipt", "postings" => [ { "account" => "Hosting", "debit" => "45.00" }, { "account" => "Checking", "credit" => "45.00" } ] }
+      posted = JSON.parse(run_executable("post", "--book", "Studio", database:, stdin_data: entry.to_json).first)["posted"]
+      hosting, checking = posted["postings"].pluck("id")
+      edit = { "id" => posted["id"], "version" => 0, "edited_by" => "Editor", "postings" => [ { "id" => hosting, "account" => "Hosting", "debit" => "54.00" }, { "id" => checking, "account" => "Checking", "credit" => "54.00" } ] }
+      accept = STATEMENT.merge("reported_balance" => "-45.00", "postings" => [ { "id" => checking, "version" => 0 } ])
+
+      outcomes = [ [ "edit", edit ], [ "reconcile", accept, "--account", "Checking" ] ].map { |command, input, *options|
+        Thread.new { run_executable(command, "--book", "Studio", *options, database:, stdin_data: input.to_json).last.success? }
+      }.map(&:value)
+      assert_equal [ false, true ], outcomes.sort_by { it ? 1 : 0 }
+    end
+  end
+
   private
     BATCH = {
       "source" => "First Harbor card", "feed_entries" => [
@@ -521,6 +662,11 @@ class CommandLineTest < ActiveSupport::TestCase
     def edit(change) = holocron("edit", "--book", "Studio", input: change)["edited"]
 
     def import(batch, account: "Checking") = holocron("import", "--book", "Studio", "--account", account, input: batch)
+
+    STATEMENT = { "date" => "2024-12-31", "reported_balance" => "59800.00", "source" => "First Harbor statement", "recorded_by" => "Test agent" }
+
+    def reconcile(input, option = "--account", value = "Checking") = holocron("reconcile", "--book", "Studio", option, value.to_s, input:)
+    def reconcile_error(input, *options) = error("reconcile", "--book", "Studio", *(options.presence || [ "--account", "Checking" ]).map(&:to_s), input:)
 
     SUBMISSION = {
       "date" => "2025-03-04", "description" => "Café hosting", "notes" => "Same as last month", "source" => "First Harbor", "external_id" => "TX-1",
