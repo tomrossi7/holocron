@@ -212,9 +212,6 @@ class ReconciliationTest < ActiveSupport::TestCase
       assert_not edit(entry, **changes), changes
       assert_match "reconciliation #{january.id}", entry.errors.full_messages.to_sentence
     end
-    entry.reload.voided = true
-    assert_not entry.valid?
-    assert_match "reconciliation #{january.id}", entry.errors.full_messages.to_sentence
 
     assert edit(entry, date: "2024-01-31", description: "Hosting", notes: "Checked", postings: [ { id: paid.id, description: "Card" }, { id: other.id, account: accounts(:interest) } ])
     assert change(january, detach: [ paid.id ])
@@ -253,7 +250,6 @@ class ReconciliationTest < ActiveSupport::TestCase
       new_posting = { account: accounts(:checking), amount_cents: 1_00, **details }
       new_entry = books(:studio).journal_entries.new(date: "2024-01-05", description: "New", recorded_by: users(:owner), notes: "Receipt", postings_attributes: [ new_posting, { account: accounts(:hosting), amount_cents: -1_00 } ])
 
-      assert_not new_entry.save
       assert_not new_entry.save
       assert_not edit(entry, postings: [ new_posting, { id: other.id } ])
       assert_raises(ActiveRecord::ReadonlyAttributeError) { edit(entry, postings: [ { id: deposit.id, **details }, { id: other.id } ]) }

@@ -38,7 +38,7 @@ class JournalEntryTest < ActiveSupport::TestCase
     assert_not Posting.new(account: accounts(:checking), amount_cents: 1).valid?
   end
 
-  test "a source's id can be used once in a book, however the entry is added" do
+  test "the database refuses a source's id used twice in a book" do
     recording(external_id: "1").save!
 
     assert_database_refuses("UNIQUE constraint failed") { recording(external_id: "1").save!(validate: false) }
