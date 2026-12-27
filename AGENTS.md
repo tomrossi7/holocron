@@ -11,6 +11,16 @@ This guidance is for any agent. Keep it that way: put project knowledge here or 
 - Real financial records, exports, credentials and company names stay out of the repository, including in tests, commit messages and examples.
 - Tests and examples use invented data. Working notes and plans go in `.ai/private/`, which git ignores.
 
+## Nothing is legacy yet
+
+Holocron is experimental and pre-release. It has no customers, no production commitments and no backward compatibility to keep. Databases, migrations, authentication, MCP connections, commands, APIs, terminology, experimental data and whole features can be rebuilt, rewritten or removed.
+
+- Keep asking: "If we were building this for the first time today, would we build it this way?" If not, change it.
+- Don't design compatibility layers, deprecation strategies, upgrade paths or data migrations, and don't work to preserve existing connections.
+- Protect original external financial records, credentials and anything the project owner has explicitly designated as valuable.
+
+This doesn't relax accounting integrity, security, testing or sound architecture. Revisit it when Holocron is ready for production.
+
 ## Trust Rails
 
 - We trust agents to bring intelligence.
