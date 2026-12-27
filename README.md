@@ -122,7 +122,7 @@ Don't put a development server on the internet: its error pages show code and se
 Holocron works with assistants that support MCP. Add a custom connector with your address followed by `/mcp`, such as `https://books.example.com/mcp`. It sends you to Holocron to sign in and approve what it asked for:
 
 - **Read** lets it see books, accounts, journal entries, income statements, balance sheets, feed entries and reconciliations.
-- **Write** lets it record journal entries, and correct or void them. Each entry keeps the user who recorded it and the one who edited it last.
+- **Write** lets it record journal entries, and correct or void them. Each entry keeps the user who recorded it and the one who edited it last. It also lets it add what your bank reported, match that to the books, and correct or delete it.
 
 **You approve everything it asks for, or nothing.** If an assistant asks for both, you can't grant only one.
 
@@ -137,6 +137,7 @@ Once it's connected, try:
 - "I paid $20 for hosting from checking yesterday."
 - "That hosting charge was $25, not $20. Fix it."
 - "How much have I spent on hosting?"
+- "Here's this month's checking statement. Bring the books up to date."
 
 ### Managing logins and connections
 
@@ -167,18 +168,24 @@ And what it doesn't do:
 
 - **Earlier values aren't kept.** Editing an entry can change a statement you've already given someone, with no record of what it said. Keep a copy.
 - **It can't catch every duplicate,** such as a payment recorded again with a different amount. To find those, compare the account with a bank statement line by line.
-- **It doesn't connect to banks.**
+- **It doesn't connect to banks.** Your assistant brings what the bank reported, from a file you give it or a connection of its own.
 - **It assumes US dollars and a calendar fiscal year.** Cash-basis books come from posting revenue and expenses when money moves.
 
 ## Bank records and reconciling
 
-Holocron can also keep what your bank reported and compare it with your books. An assistant can read all of this over MCP, but for now it can't add to it or change it.
+Holocron can also keep what your bank reported and compare it with your books.
 
 - **A feed entry** is a transaction as a bank or other source reported it. It never affects balances or statements.
 - **A match** says that a feed entry and a posting, one line of a journal entry, are the same activity. They must have the same account and amount.
 - **A reconciliation** records a statement's balance and which postings had cleared by then. A difference of zero means the account is reconciled. That isn't proof, because two mistakes can cancel out.
 
-A matched or reconciled posting keeps its account and amount, and its entry can't be voided, until it's unmatched or detached. Reconciling doesn't lock a period: other changes to the books can still alter its difference.
+An assistant can import a month of feed entries and then work through them, or record each transaction as it understands it: the feed entry, the journal entry and the match in one call. Either way ends with the same books, and Holocron doesn't prefer one.
+
+- **Sending the same thing again records nothing twice.** An import adds only what isn't stored yet, and a feed entry that's already matched is refused when it's recorded again.
+- **Holocron has only what the assistant gave it.** A row it typed can be wrong or missing. An import answers with counts and totals to check against the source, and reconciling to a statement is the check that nothing is missing.
+- **A feed entry can be corrected or deleted while it's unmatched.** Earlier values aren't kept.
+
+A matched or reconciled posting keeps its account and amount, and its entry can't be voided, until it's unmatched or detached. Reconciling doesn't lock a period: other changes to the books can still alter its difference. An assistant can read reconciliations over MCP, but for now it can't record or change one.
 
 ## Database requirements
 

@@ -4,14 +4,14 @@ class FeedImport
     def initialize(index:, kind:, message: nil, existing: []) = super
   end
 
-  attr_reader :id, :source, :entries, :added, :problems
+  attr_reader :id, :source, :entries, :added, :already_stored, :problems
 
   def initialize(account, source:, entries:)
     @account = account
     @id = SecureRandom.uuid
     @source = FeedEntry.normalize_value_for(:source, source)
     @entries = entries.map { FeedEntry.new(**it, account:, source:, import_id: id) }
-    @added, @problems = [], []
+    @added, @already_stored, @problems = [], [], []
   end
 
   # SQLite allows one writer at a time, so nothing can be stored between the checks and the save.
@@ -57,6 +57,8 @@ class FeedImport
       # Each stored entry accounts for one row, so identical transactions are counted, not merged.
       # Rows that answer the most questions go last, since the ones left over are new.
       recorded = entries.sort_by { it.distinct_from.size }.index_with { it.external_id ? with_id[it.external_id] : without_id[report(it)]&.shift }.compact
+      # Identical transactions are only counted, so a row could be any of those stored.
+      @already_stored = recorded.flat_map { |entry, existing| [ existing, *(without_id[report(entry)] unless entry.external_id) ] }.uniq
       changed = recorded.reject { |entry, existing| report(entry) == report(existing) }
       @added = entries - recorded.keys
 

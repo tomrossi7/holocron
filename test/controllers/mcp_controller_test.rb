@@ -30,11 +30,11 @@ class McpControllerTest < ActionDispatch::IntegrationTest
 
       assert_equal tools.map(&:tool_name), response.parsed_body.dig("result", "tools").pluck("name")
     end
-    assert_equal [ false ], response.parsed_body.dig("result", "tools").last(2).map { it.dig("annotations", "readOnlyHint") }.uniq
+    assert_equal [ false ], response.parsed_body.dig("result", "tools").last(McpTools::TOOLS["write"].size).map { it.dig("annotations", "readOnlyHint") }.uniq
   end
 
   test "an assistant records an entry only with permission to write, as the user who gave it" do
-    entry = { book_id: books(:studio).id, date: "2024-05-01", description: "Parking", notes: "Paid in cash",
+    entry = { book_id: books(:studio).id, date: "2024-05-01", description: "Parking",
       postings: [ { account_id: accounts(:hosting).id, debit: "12.50" }, { account_id: accounts(:checking).id, credit: "12.50" } ] }
 
     assert_no_difference -> { JournalEntry.count } do

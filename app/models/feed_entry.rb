@@ -4,7 +4,7 @@ class FeedEntry < ApplicationRecord
   belongs_to :book, default: -> { account&.book }
   belongs_to :posting, optional: true
 
-  attr_readonly :book_id, :account_id, :import_id, :date, :description, :amount_cents, :source, :external_id, :metadata, :created_at
+  attr_readonly :book_id, :account_id, :import_id, :source, :created_at
 
   normalizes :source, :external_id, :description, with: -> { it.strip.presence }
 
@@ -12,6 +12,13 @@ class FeedEntry < ApplicationRecord
   validates :amount_cents, numericality: { only_integer: true, other_than: 0 }
   validate :account_is_externally_reported, if: :account
   validate :metadata_is_an_object
+  # Only on update: an import compares ids itself, to tell a repeat from a change.
+  validates :external_id, uniqueness: { scope: [ :account_id, :source ], message: "is already stored for this source" }, allow_nil: true, on: :update
+  validate :unmatched_first, on: :update, if: -> { changed.excluding("posting_id").any? }
+  before_destroy do
+    errors.clear
+    throw :abort if unmatched_first
+  end
 
   validates :posting_id, uniqueness: { message: "is already matched to another feed entry" }, allow_nil: true
   validate :posting_is_the_same_activity, if: :posting
@@ -32,6 +39,16 @@ class FeedEntry < ApplicationRecord
 
   # Records that a posting is how the books account for this. Repeating a match changes nothing.
   def match(posting) = with_lock { update(posting: posting.reload) }.tap { |matched| restore_attributes unless matched }
+
+  # Matches the one posting of an entry that records this.
+  def match_in(journal_entry)
+    postings = journal_entry.postings.select { it.account_id == account_id && it.amount_cents == amount_cents }
+    return match(postings.sole) if postings.one?
+
+    errors.clear
+    errors.add(:base, "The entry must have exactly one posting in the feed entry's account for exactly its amount, in the same direction")
+    false
+  end
 
   # Takes the posting this should be matched to, so nobody undoes a match they haven't seen.
   def unmatch(posting)
@@ -57,6 +74,10 @@ class FeedEntry < ApplicationRecord
 
     def match_is_undone_before_another
       errors.add(:base, "The feed entry is already matched to another posting") if posting_id_in_database && posting_id_changed?
+    end
+
+    def unmatched_first
+      errors.add(:base, "The feed entry is matched to posting #{posting_id_in_database}, so unmatch it first") if posting_id_in_database
     end
 
     def metadata_is_an_object

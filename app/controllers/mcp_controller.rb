@@ -18,7 +18,7 @@ class McpController < ActionController::API
   def handle
     server = MCP::Server.new(name: "holocron", title: "Holocron", instructions: McpTools::INSTRUCTIONS,
       tools: McpTools.allowed(doorkeeper_token.scopes), configuration: CONFIGURATION,
-      server_context: { answers: Answers.new(books), user: User.find(doorkeeper_token.resource_owner_id) })
+      server_context: { answers: Answers.new(books, User.find(doorkeeper_token.resource_owner_id)) })
     transport = MCP::Server::Transports::StreamableHTTPTransport.new(server,
       stateless: true, serve_subscriptions_listen: false, allowed_hosts: [ URI(URL).host ])
 

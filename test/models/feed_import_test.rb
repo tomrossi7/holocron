@@ -15,6 +15,15 @@ class FeedImportTest < ActiveSupport::TestCase
     assert_equal 4, FeedEntry.count
   end
 
+  test "a row that's already stored is found, as each stored entry it could be" do
+    import coffee, coffee, ferry(external_id: "1")
+    first, second, with_id = FeedEntry.order(:id).to_a
+
+    assert_equal [ first, second ], import(coffee).already_stored
+    assert_equal [ with_id ], import(ferry(external_id: "1")).already_stored
+    assert_empty import(coffee(date: "2024-01-05")).already_stored
+  end
+
   test "different ids from one source are different transactions" do
     import coffee(external_id: "1")
 
@@ -100,14 +109,6 @@ class FeedImportTest < ActiveSupport::TestCase
     import coffee(external_id: "1")
 
     assert_equal 1, import(coffee(external_id: "1"), account: accounts(:credit_card)).added.size
-  end
-
-  test "one import can be undone without touching the others" do
-    import coffee
-    mistake = import(coffee, ferry)
-    FeedEntry.where(import_id: mistake.id).delete_all
-
-    assert_equal [ "Coffee" ], FeedEntry.pluck(:description)
   end
 
   test "overlapping exports in any order end up matching what happened" do

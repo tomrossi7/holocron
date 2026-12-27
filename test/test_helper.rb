@@ -14,7 +14,7 @@ module ActiveSupport
     # post "2024-01-15", checking: 100_00, subscriptions: -100_00
     # Sets up the books, so it calls every earlier entry a different transaction.
     def post(date, book: books(:studio), **amounts)
-      book.journal_entries.create!(date:, description: "Test entry", notes: "From the receipt", recorded_by: users(:owner), distinct_from: book.journal_entry_ids, postings_attributes: amounts.map { |name, cents|
+      book.journal_entries.create!(date:, description: "Test entry", recorded_by: users(:owner), distinct_from: book.journal_entry_ids, postings_attributes: amounts.map { |name, cents|
         { account: accounts(name), amount_cents: cents }
       })
     end

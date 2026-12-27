@@ -1,16 +1,31 @@
-# Every tool reads and writes through these, so each answer has one shape. A book is only ever found among the books given.
+# Every tool reads and writes through these, so each answer has one shape. A book is only ever found among the books given,
+# and a journal entry is recorded or edited as the user given, never one the assistant names.
 class Answers
   class Error < StandardError
     attr_reader :details
 
     def initialize(message, **details)
       super(message)
-      @details = details
+      @details = details.compact
     end
   end
 
-  def initialize(books)
-    @books = books
+  ALREADY_MATCHED = "If that's this transaction, it's already recorded: use edit if it needs correcting. A second identical transaction needs " \
+    "its own feed entry, which import adds when it's sent both rows. To match the feed entry to another posting, unmatch it first."
+
+  PROBLEMS = {
+    repeated_id: "An earlier row has the same external_id. Send each transaction once.",
+    changed: "This source's id is stored with a different date, amount or description. If the source corrected it, correct the stored one with edit_feed_entry, " \
+      "unmatching it first if it's matched, then send this again. If what you sent is wrong, fix that.",
+    identical: "It has no external_id and is exactly like a stored feed entry that its distinct_from names. Identical transactions are told apart only by counting them: " \
+      "take those ids out, and import every row the source has for that date in one call.",
+    similar: "The stored feed entries have the same date and amount, but a different description, source or external_id. If one of them is this transaction, it's already stored: " \
+      "leave the row out of an import, or give post or match its id as feed_entry. If each is a different transaction, list their ids in the row's distinct_from, " \
+      "which for post or match is the one inside feed_entry."
+  }
+
+  def initialize(books, user)
+    @books, @user = books, user
   end
 
   def books
@@ -112,22 +127,79 @@ class Answers
     end
   end
 
+  # FeedImport is its own transaction.
+  def import(book_id:, account_id:, source:, rows:)
+    book = find_book(book_id)
+    import = FeedImport.new(account_others_report_on(book, account_id), source:, entries: rows.map { feed_attributes(it) })
+    refuse_import(import, rows) unless import.save
+
+    respond book, imported: { rows: rows.size, added: import.added.size, already_stored: import.already_stored_count, **import.totals.transform_values { money(it) } }
+  end
+
   # The transaction takes SQLite's write lock before the
   # entry is compared with those already recorded, so two requests can't both record one transaction.
-  def post(book_id:, user:, **fields)
+  # The feed entry comes first, so a repeat is refused for being matched before anything else is compared.
+  def post(book_id:, feed_entry: nil, **fields)
     book = find_book(book_id)
 
-    entry = book.journal_entries.new(**fields.except(:postings), recorded_by: user, distinct_from: ids(fields[:distinct_from]),
+    entry = book.journal_entries.new(**fields.except(:postings), recorded_by: @user, distinct_from: ids(fields[:distinct_from]),
       postings_attributes: fields[:postings].map { posting_attributes(book, it) })
     JournalEntry.transaction do
-      next respond(book, posted: entry(entry)) if entry.save
+      if feed_entry
+        reported = reported_feed_entry(book, feed_entry)
+        shown = stored(reported)
+        raise Error.new("Nothing was posted. Feed entry #{reported.id} is already matched to posting #{reported.posting_id}.",
+          feed_entry: shown, recorded_as: entry(reported.posting.journal_entry), help: ALREADY_MATCHED) if reported.posting
+      end
+      raise Error.new("Nothing was posted. #{entry.errors.full_messages.to_sentence}.", **conflicts(book, entry)) unless entry.save
+      raise Error.new("Nothing was posted. #{reported.errors.full_messages.to_sentence}.", feed_entry: shown) unless reported.nil? || reported.match_in(entry)
 
-      raise Error.new("Nothing was posted. #{entry.errors.full_messages.to_sentence}.", **conflicts(book, entry))
+      respond book, posted: entry(entry), **{ feed_entry: (feed_entry(reported) if reported) }.compact
+    end
+  end
+
+  def match(book_id:, feed_entry:, posting_id:)
+    book = find_book(book_id)
+
+    FeedEntry.transaction do
+      posting, reported = find_posting(book, posting_id), reported_feed_entry(book, feed_entry)
+      shown = stored(reported)
+      next respond(book, matched: feed_entry(reported)) if reported.match(posting)
+
+      raise Error.new("Nothing was changed. #{reported.errors.full_messages.to_sentence}.", feed_entry: shown, entry: entry(posting.journal_entry),
+        help: (ALREADY_MATCHED if reported.posting_id))
+    end
+  end
+
+  def unmatch(book_id:, feed_entry_id:, posting_id:)
+    book = find_book(book_id)
+
+    FeedEntry.transaction do
+      reported, posting = find_feed_entry(book, feed_entry_id), find_posting(book, posting_id)
+      next respond(book, unmatched: feed_entry(reported)) if reported.unmatch(posting)
+
+      raise Error.new("Nothing was changed. #{reported.errors.full_messages.to_sentence}.", feed_entry: feed_entry(reported))
+    end
+  end
+
+  def edit_feed_entry(book_id:, id:, version:, delete: false, **changes)
+    book = find_book(book_id)
+    raise Error.new("Send delete alone, or what to change: date, description, money_in or money_out, external_id or metadata") unless delete ^ changes.any?
+    changes = feed_attributes(changes) if changes.key?(:money_in) || changes.key?(:money_out)
+
+    FeedEntry.transaction do
+      reported = find_feed_entry(book, id)
+      shown = feed_entry(reported, metadata: true)
+      raise Error.new("Nothing was changed. The feed entry is at version #{reported.lock_version}, not #{version}.", feed_entry: shown,
+        help: "It changed after you read it, or your own request already succeeded. If it still needs changing, send version #{reported.lock_version}.") unless reported.lock_version == version
+      next respond(book, (delete ? :deleted : :edited) => feed_entry(reported, metadata: true)) if delete ? reported.destroy : reported.update(changes)
+
+      raise Error.new("Nothing was changed. #{reported.errors.full_messages.to_sentence}.", feed_entry: shown)
     end
   end
 
   # The transaction takes SQLite's write lock first, so a refusal shows what the edit ran into.
-  def edit(book_id:, user:, **changes)
+  def edit(book_id:, **changes)
     book = find_book(book_id)
     id, version = changes.delete(:id), changes.delete(:version)
     raise Error.new("id and version must be whole numbers, as entries shows them") unless [ id, version ].all?(Integer)
@@ -136,7 +208,7 @@ class Answers
 
     JournalEntry.transaction do
       entry = book.journal_entries.find_by(id:) || raise(Error.new("No journal entry in this book has the id #{id}"))
-      next respond(book, edited: entry(entry)) if entry.edit(version:, edited_by: user, **changes)
+      next respond(book, edited: entry(entry)) if entry.edit(version:, edited_by: @user, **changes)
 
       raise Error.new("Nothing was changed. #{entry.errors.full_messages.to_sentence}.", entry: entry(entry))
     rescue ActiveRecord::StaleObjectError
@@ -163,6 +235,39 @@ class Answers
       raise Error.new("Reconciliation #{id} is for account #{reconciliation.account_id}, #{reconciliation.account.name}")
     end
 
+    def find_feed_entry(book, id) = book.feed_entries.find_by(id:) || raise(Error.new("No feed entry in this book has the id #{id}"))
+
+    def find_posting(book, id)
+      book.postings.find_by(id:) || raise(Error.new("No posting in this book has the id #{id}. A posting's id isn't its entry's id"))
+    end
+
+    # A report means "find this or add it", and an import of one row decides which.
+    def reported_feed_entry(book, given)
+      return find_feed_entry(book, given[:id]) if given.keys == [ :id ]
+      raise Error.new("feed_entry is either an id alone, or a report: account_id, source, date, description, and money_in or money_out") if given.key?(:id) || !given.key?(:account_id)
+
+      row = given.except(:account_id, :source)
+      import = FeedImport.new(account_others_report_on(book, given[:account_id]), source: given[:source], entries: [ feed_attributes(row) ])
+      refuse_import(import, [ row ]) unless import.save
+      found = import.added.presence || import.already_stored
+      return found.sole if found.one?
+
+      raise Error.new("Nothing was recorded. feed_entry fits #{found.size} stored feed entries.", feed_entries: found.map { feed_entry(it) },
+        help: "Send the id of the one you mean as feed_entry. A second identical transaction needs its own feed entry, which import adds when it's sent both rows.")
+    end
+
+    # A refusal undoes a feed entry that the call added, so it shows only one that was already stored.
+    def stored(feed_entry) = (feed_entry(feed_entry) unless feed_entry.previously_new_record?)
+
+    def refuse_import(import, rows)
+      raise Error.new("Nothing was recorded. problems lists each row that's wrong or doubtful, counted from 0.",
+        help: PROBLEMS.slice(*import.problems.map(&:kind)).presence,
+        problems: import.problems.sort_by(&:index).map { |problem|
+          { row: problem.index, problem: problem.kind, message: problem.message, sent: rows[problem.index].except(:metadata),
+            stored: problem.existing.map { feed_entry(it) }.presence }.compact
+        })
+    end
+
     def account_others_report_on(book, id)
       account = find_account(book, id)
       return account if account.externally_reported?
@@ -182,9 +287,9 @@ class Answers
     end
 
     def feed_entry(entry, metadata: false)
-      { id: entry.id, account_id: entry.account_id, account: entry.account.name, date: entry.date, description: entry.description,
+      { id: entry.id, version: entry.lock_version, account_id: entry.account_id, account: entry.account.name, date: entry.date, description: entry.description,
         (entry.amount_cents.positive? ? :money_in : :money_out) => money(entry.amount_cents.abs),
-        source: entry.source, external_id: entry.external_id, import_id: entry.import_id,
+        source: entry.source, external_id: entry.external_id,
         posting_id: entry.posting_id, entry_id: entry.posting&.journal_entry_id, metadata: (entry.metadata if metadata) }.compact
     end
 
@@ -215,17 +320,19 @@ class Answers
       raise Error.new("distinct_from must be a list of entry ids")
     end
 
-    def text(name, value)
-      return value if value.nil? || (value.is_a?(String) && value.exclude?("\0"))
-
-      raise Error.new("#{name.to_s.upcase_first} must be text, without null characters")
-    end
-
     def posting_attributes(book, fields)
       raise Error.new("Each posting needs either a debit or a credit", posting: fields) unless fields.key?(:debit) ^ fields.key?(:credit)
 
-      { account: find_account(book, fields[:account_id]), **fields.slice(:description).each_value { text("a posting's description", it) },
+      { account: find_account(book, fields[:account_id]), **fields.slice(:description),
         amount_cents: fields.key?(:debit) ? cents(fields[:debit], posting: fields) : -cents(fields[:credit], posting: fields) }
+    end
+
+    def feed_attributes(fields)
+      shown = fields.except(:metadata)
+      raise Error.new("A feed entry has either money_in or money_out", feed_entry: shown) unless fields.key?(:money_in) ^ fields.key?(:money_out)
+
+      { **fields.except(:money_in, :money_out),
+        amount_cents: fields.key?(:money_in) ? cents(fields[:money_in], feed_entry: shown) : -cents(fields[:money_out], feed_entry: shown) }
     end
 
     def edited_postings(book, postings)

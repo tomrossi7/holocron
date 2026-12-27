@@ -92,12 +92,11 @@ class JournalEntryTest < ActiveSupport::TestCase
     assert_not recording(amounts: { hosting: 50_00, checking: -50_00 }).valid?
   end
 
-  test "an entry says who recorded it, and explains itself when it has no source record" do
+  test "an entry says who recorded it, and names the source of an id or a source record" do
     assert_not recording(recorded_by: nil).valid?
     assert_not recording(source: nil).valid?
-    assert_not recording(source: nil, source_record: nil, external_id: "1", notes: "Annual depreciation").valid?
-    assert_not recording(source: nil, source_record: nil).valid?
-    assert recording(source: nil, source_record: nil, notes: "Annual depreciation").valid?
+    assert_not recording(source: nil, source_record: nil, external_id: "1").valid?
+    assert recording(source: nil, source_record: nil).valid?
   end
 
   test "an edit changes only what it's given, and says who made it and when" do
@@ -248,12 +247,8 @@ class JournalEntryTest < ActiveSupport::TestCase
     assert recording(date: "2024-02-01", source: "Bayside").valid?
   end
 
-  test "a new entry has no editor, and an edit can't remove the only explanation" do
+  test "a new entry has no editor" do
     assert_not recording(edited_by: users(:owner)).valid?
-
-    entry = record(source: nil, source_record: nil, notes: "Annual depreciation")
-    assert_not edit(entry, notes: "")
-    assert edit(record(date: "2024-02-01", notes: "Checked"), notes: nil)
   end
 
   private

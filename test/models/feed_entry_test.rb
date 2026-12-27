@@ -17,12 +17,53 @@ class FeedEntryTest < ActiveSupport::TestCase
     [ [ 1 ], "text", 1, false ].each { assert_not feed_entry(metadata: it).valid? }
   end
 
-  test "what a feed entry reports can't change" do
+  test "a feed entry can be corrected, but not moved to another account, source or import" do
     entry = feed_entry.tap(&:save!)
+    corrected = { date: Date.new(2024, 1, 3), description: "Tea", amount_cents: -9_00, external_id: "2", metadata: { "line" => "Tea" } }
 
-    { account: accounts(:savings), date: "2024-01-03", description: "Tea", amount_cents: -9_00, source: "Bayside", external_id: "2", import_id: "2", metadata: {}, created_at: 1.year.ago }.each do |name, value|
+    assert entry.update(corrected)
+    assert_equal corrected, entry.reload.slice(*corrected.keys).symbolize_keys
+    { account: accounts(:savings), source: "Bayside", import_id: "2", created_at: 1.year.ago }.each do |name, value|
       assert_raises(ActiveRecord::ReadonlyAttributeError) { entry.update!(name => value) }
     end
+  end
+
+  test "a corrected id can't be one its source already uses in that account" do
+    feed_entry(external_id: "1").save!
+    entry = feed_entry(external_id: "2").tap(&:save!)
+
+    assert_not entry.update(external_id: " 1 ")
+    assert_match "external_id is already stored for this source", entry.errors.full_messages.to_sentence
+  end
+
+  test "a matched feed entry is corrected or deleted only once it's unmatched" do
+    entry, posting = feed_entry.tap(&:save!), spend(-4_50)
+    assert entry.match(posting)
+
+    [ -> { entry.update(description: "Tea") }, -> { entry.destroy } ].each do |change|
+      assert_not change.call
+      assert_equal [ "The feed entry is matched to posting #{posting.id}, so unmatch it first" ], entry.errors.full_messages
+    end
+    assert_equal "Coffee", entry.reload.description
+
+    assert entry.unmatch(posting)
+    assert entry.update(description: "Tea")
+    assert entry.destroy
+  end
+
+  test "an entry recorded from a feed entry is matched on its one posting in that account for that amount" do
+    entry = feed_entry.tap(&:save!)
+    twice = books(:studio).journal_entries.create!(date: "2024-01-02", description: "Two coffees", recorded_by: users(:owner), postings_attributes: [
+      { account: accounts(:checking), amount_cents: -4_50 }, { account: accounts(:checking), amount_cents: -4_50 }, { account: accounts(:hosting), amount_cents: 9_00 } ])
+    wrong = [ { checking: -4_51, hosting: 4_51 }, { savings: -4_50, hosting: 4_50 }, { checking: 4_50, hosting: -4_50 } ].map { post("2024-01-02", **it) }
+    [ *wrong, twice ].each do |journal_entry|
+      assert_not entry.match_in(journal_entry)
+      assert_match "exactly one posting", entry.errors.full_messages.to_sentence
+    end
+
+    split = post("2024-01-02", checking: -4_50, hosting: 3_00, interest: 1_50)
+    assert entry.match_in(split)
+    assert_equal split.postings.first, entry.reload.posting
   end
 
   test "the database keeps books separate and a source's ids unique" do
@@ -169,18 +210,9 @@ class FeedEntryTest < ActiveSupport::TestCase
     assert entry.match(spend(-4_50))
   end
 
-  test "undoing an import removes its matches and leaves the postings" do
-    entry, posting = feed_entry.tap(&:save!), spend(-4_50)
-    entry.match(posting)
-
-    assert_empty accounts(:checking).postings.unmatched
-    assert_no_difference(-> { Posting.count }) { FeedEntry.where(import_id: entry.import_id).delete_all }
-    assert_equal [ posting ], accounts(:checking).postings.unmatched
-  end
-
   test "an entry is protected by every match, whichever postings are loaded" do
     amounts = { checking: -50_00, hosting: 50_00, savings: 100_00, subscriptions: -100_00 }
-    split = books(:studio).journal_entries.create!(date: "2024-01-10", description: "Split", recorded_by: users(:owner), notes: "Receipt",
+    split = books(:studio).journal_entries.create!(date: "2024-01-10", description: "Split", recorded_by: users(:owner),
       postings_attributes: amounts.map { |account, amount_cents| { account: accounts(account), amount_cents: } })
     matched = feed_entry(date: "2024-01-10", amount_cents: -50_00)
     assert matched.match(split.postings.find { it.account == accounts(:checking) })

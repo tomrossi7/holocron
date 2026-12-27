@@ -98,10 +98,12 @@ class McpToolsTest < ActiveSupport::TestCase
   end
 
   test "no tool finds or lists a book outside those given" do
-    only_studio = Answers.new(Book.where(id: @studio))
+    only_studio = Answers.new(Book.where(id: @studio), users(:owner))
 
     assert_equal [ "Studio" ], ask("books", book_id: nil, answers: only_studio)["books"].pluck("name")
-    required = { "income_statement" => { from: "2024-01-01", to: "2024-12-31" }, "post" => submission, "edit" => { id: 1, version: 0, voided: true } }
+    required = { "income_statement" => { from: "2024-01-01", to: "2024-12-31" }, "post" => submission, "edit" => { id: 1, version: 0, voided: true },
+      "import" => { account_id: id(:checking), source: "First Harbor", rows: [ coffee ] }, "match" => { feed_entry: report, posting_id: 1 },
+      "unmatch" => { feed_entry_id: 1, posting_id: 1 }, "edit_feed_entry" => { id: 1, version: 0, delete: true } }
     (McpTools::TOOLS.values.flatten.map(&:tool_name) - [ "books" ]).each do |tool|
       assert_match "No book has the id", refused(tool, book_id: @rental, answers: only_studio, **required.fetch(tool, {})), tool
     end
@@ -148,7 +150,7 @@ class McpToolsTest < ActiveSupport::TestCase
       { postings: [ hosting, { **checking, account_id: 0 } ] } => "No account in this book has the id 0",
       { postings: [ hosting, { **checking, account_id: id(:rent) } ] } => "No account in this book",
       { postings: [ hosting, { **checking, account_id: id(:checking).to_f } ] } => "account_id must be a whole number",
-      { postings: [ hosting, { **checking, description: "ACH\0HOST" } ] } => "without null characters",
+      { postings: [ hosting, { **checking, description: "ACH\0HOST" } ] } => "description can't contain a null character",
       { distinct_from: [ 1.0 ] } => "must be a list of entry ids",
       { date: "3/4/2025" } => "YYYY-MM-DD"
     }.each do |change, message|
@@ -208,6 +210,10 @@ class McpToolsTest < ActiveSupport::TestCase
         [ "edit", { id: entry.id, version: 0, source: "Bayside" } ],
         [ "edit", { id: entry.id, version: 0, description: "Changed", edited_by: users(:bookkeeper).email_address } ],
         [ "edit", { id: entry.id, version: 0, voided: "yes" } ],
+        [ "import", { account_id: id(:checking), source: "First Harbor", rows: [ coffee ] * 501 } ],
+        [ "import", { account_id: id(:checking), source: "First Harbor", rows: [ coffee(amount: "4.50") ] } ],
+        [ "match", { feed_entry: report(import_id: "1"), posting_id: entry.posting_ids.last } ],
+        [ "edit_feed_entry", { id: 1, version: 0, source: "Bayside" } ],
         [ "entries", { offset: 10**30 } ],
         [ "entries", { search: "z" * 60_000 } ]
       ].each { |tool, arguments| refused(tool, **arguments) }
@@ -222,8 +228,8 @@ class McpToolsTest < ActiveSupport::TestCase
     assert_equal [ "Café" ], ask("feed_entries", to: "2025-03-04")["feed_entries"].pluck("description")
     page = ask("feed_entries", account_id: id(:checking), limit: 1)
     assert_equal [ 1, 2, 1, "20.00", "4.50" ], [ page["feed_entries"].size, *page.values_at("matching_entries", "next_offset"), *page["account"].values_at("money_in", "money_out") ]
-    assert_equal({ "id" => import.entries.first.id, "account_id" => id(:checking), "account" => "Checking", "date" => "2025-03-04", "description" => "Café",
-      "money_out" => "4.50", "source" => "First Harbor", "external_id" => "TX-1", "import_id" => import.id }, page["feed_entries"].sole)
+    assert_equal({ "id" => import.entries.first.id, "version" => 0, "account_id" => id(:checking), "account" => "Checking", "date" => "2025-03-04", "description" => "Café",
+      "money_out" => "4.50", "source" => "First Harbor", "external_id" => "TX-1" }, page["feed_entries"].sole)
     assert_equal [ { "line" => "3/4,Café,4.50" }, nil ], ask("feed_entries", metadata: true)["feed_entries"].pluck("metadata")
     assert_equal 0, ask("feed_entries", book_id: @rental)["matching_entries"]
     assert_equal 0, ask("feed_entries", book_id: @rental, id: page["feed_entries"].sole["id"])["matching_entries"]
@@ -243,6 +249,139 @@ class McpToolsTest < ActiveSupport::TestCase
     assert_equal [ 1, "7.00", 0 ], unmatched.call
     assert_equal [ posting.id, posting.journal_entry_id ], ask("feed_entries", id: feed_entry.id)["feed_entries"].sole.values_at("posting_id", "entry_id")
     assert_equal [ nil, feed_entry.id ], ask("entries", id: posting.journal_entry_id)["entries"].sole["postings"].pluck("feed_entry_id")
+  end
+
+  test "an import adds only what's new, and answers with what to check against the source" do
+    statement = { account_id: id(:checking), source: "First Harbor" }
+    rows = [ coffee, coffee, { date: "2025-03-05", description: "Refund", money_in: "20.00", external_id: "TX-2", metadata: { line: "3/5,Refund,20.00" } } ]
+
+    imported = ask("import", **statement, rows:)["imported"]
+    assert_equal({ "rows" => 3, "added" => 3, "already_stored" => 0, "money_in" => "20.00", "money_out" => "9.00" }, imported)
+    assert_equal({ "rows" => 4, "added" => 1, "already_stored" => 3, "money_in" => "20.00", "money_out" => "13.50" },
+      ask("import", **statement, rows: [ *rows, coffee(date: "2025-03-06") ])["imported"])
+    assert_equal [ nil, nil, { "line" => "3/5,Refund,20.00" }, nil ], ask("feed_entries", metadata: true)["feed_entries"].pluck("metadata")
+  end
+
+  test "a doubtful import adds nothing, and shows what's stored beside each row in doubt" do
+    stored = feed(:checking, { date: "2025-03-04", description: "Coffee", amount_cents: -4_50, external_id: "TX-1" }).entries.sole
+    rows = [ coffee(date: "2025-03-05"), coffee(external_id: "TX-1", money_out: "5.00") ]
+
+    answer = assert_no_difference(-> { FeedEntry.count }) { JSON.parse(refused("import", account_id: id(:checking), source: "First Harbor", rows:)) }
+    assert_equal [ { "row" => 1, "problem" => "changed", "sent" => rows.last.stringify_keys, "stored" => [ ask("feed_entries", id: stored.id)["feed_entries"].sole ] } ], answer["problems"]
+    assert_equal [ "changed" ], answer["help"].keys
+  end
+
+  test "post records an entry and its match together, whether the feed entry is stored or new" do
+    stored = feed(:checking, { date: "2025-03-07", description: "COFFEE", amount_cents: -4_50 }).entries.sole
+
+    [ [ "4.50", { id: stored.id } ], [ "7.25", report(money_out: "7.25", description: "Ferry") ] ].each do |amount, feed_entry|
+      answer = ask("post", **paid(amount), feed_entry:)
+      posting = answer["posted"]["postings"].last
+
+      assert_equal [ posting["feed_entry_id"], posting["id"], answer["posted"]["id"], amount ], answer["feed_entry"].values_at("id", "posting_id", "entry_id", "money_out")
+      assert_equal answer["feed_entry"], ask("feed_entries", id: posting["feed_entry_id"])["feed_entries"].sole
+    end
+    assert_equal [ stored.id, "Ferry" ], [ FeedEntry.first.id, FeedEntry.last.description ]
+    assert_equal [ nil ], JournalEntry.last(2).map(&:source).uniq
+  end
+
+  test "repeating a post with a feed entry is refused for being matched, and shows the entry" do
+    first = ask("post", **paid, feed_entry: report)
+
+    [ report, { id: first["feed_entry"]["id"] } ].each do |feed_entry|
+      repeated = assert_no_changes(-> { [ JournalEntry.count, FeedEntry.count ] }) { JSON.parse(refused("post", **paid, feed_entry:)) }
+
+      assert_match "already matched", repeated["error"]
+      assert_equal first.values_at("posted", "feed_entry"), repeated.values_at("recorded_as", "feed_entry")
+    end
+  end
+
+  test "a refused post leaves nothing behind, and shows only a feed entry that was already stored" do
+    post "2025-03-04", hosting: 9_00, checking: -9_00
+    stored = feed(:checking, { date: "2025-03-07", description: "COFFEE", amount_cents: -4_50 }).entries.sole
+    refusals = [
+      [ paid("5.00"), report(description: "Ferry"), "exactly one posting", false ],
+      [ paid("5.00"), { id: stored.id }, "exactly one posting", true ],
+      [ paid("9.00"), report(money_out: "9.00"), "Similar entries exist", false ]
+    ]
+
+    refusals.each do |entry, feed_entry, message, shown|
+      answer = assert_no_changes(-> { [ JournalEntry.count, FeedEntry.count, stored.reload.posting_id ] }) { JSON.parse(refused("post", **entry, feed_entry:)) }
+
+      assert_match message, answer["error"]
+      assert_equal shown, answer.key?("feed_entry")
+    end
+  end
+
+  test "match ties a posting to a feed entry, stored or new, and repeating it changes nothing" do
+    stored = feed(:checking, { date: "2025-03-07", description: "COFFEE", amount_cents: -4_50 }).entries.sole
+    coffee, ferry = [ 4_50, 7_25 ].map { post("2025-03-04", hosting: it, checking: -it).postings.last.id }
+
+    [ [ coffee, { id: stored.id } ], [ ferry, report(money_out: "7.25") ] ].each do |posting_id, feed_entry|
+      first, again = Array.new(2) { ask("match", feed_entry:, posting_id:)["matched"] }
+
+      assert_equal [ posting_id, 1 ], first.values_at("posting_id", "version")
+      assert_equal first, again
+    end
+    assert_equal 2, FeedEntry.count
+  end
+
+  test "a refused match leaves nothing behind, and shows the posting's entry" do
+    posting = post("2025-03-04", hosting: 5_00, checking: -5_00).postings.last
+
+    answer = assert_no_difference(-> { FeedEntry.count }) { JSON.parse(refused("match", feed_entry: report, posting_id: posting.id)) }
+    assert_match "exactly the same amount", answer["error"]
+    assert_equal [ posting.journal_entry_id, false ], [ answer["entry"]["id"], answer.key?("feed_entry") ]
+  end
+
+  test "a report that fits more than one stored feed entry is refused until an id says which" do
+    ask("import", account_id: id(:checking), source: "First Harbor", rows: [ coffee, coffee ])
+    first, second = FeedEntry.ids
+
+    assert_equal [ first, second ], JSON.parse(refused("post", **paid, feed_entry: report))["feed_entries"].pluck("id")
+    posting = ask("post", **paid, feed_entry: { id: second })["posted"]["postings"].last["id"]
+    assert_equal [ nil, posting ], JSON.parse(refused("match", feed_entry: report, posting_id: posting))["feed_entries"].pluck("posting_id")
+  end
+
+  test "a feed entry is corrected or deleted only once it's unmatched, at the version it was read" do
+    matched = ask("post", **paid, feed_entry: report)["feed_entry"]
+    other = post("2025-03-04", hosting: 6_00, checking: -6_00).postings.last.id
+    correction = { id: matched["id"], money_out: "4.75", description: "Coffee and tip", metadata: { tip: "0.25" } }
+
+    assert_match "unmatch it first", refused("edit_feed_entry", version: matched["version"], **correction)
+    assert_match "matched to another posting", refused("unmatch", feed_entry_id: matched["id"], posting_id: other)
+    unmatched = ask("unmatch", feed_entry_id: matched["id"], posting_id: matched["posting_id"])["unmatched"]
+    assert_equal matched.except("posting_id", "entry_id", "version"), unmatched.except("version")
+
+    stale = JSON.parse(refused("edit_feed_entry", version: matched["version"], **correction))
+    assert_match "at version #{unmatched["version"]}, not #{matched["version"]}", stale["error"]
+    edited = ask("edit_feed_entry", version: unmatched["version"], **correction)["edited"]
+    assert_equal({ **unmatched, "version" => unmatched["version"] + 1, "money_out" => "4.75", "description" => "Coffee and tip", "metadata" => { "tip" => "0.25" } }, edited)
+
+    assert_match "delete alone", refused("edit_feed_entry", id: edited["id"], version: edited["version"], delete: true, description: "Tea")
+    assert_match "delete alone", refused("edit_feed_entry", id: edited["id"], version: edited["version"])
+    assert_equal edited, ask("edit_feed_entry", id: edited["id"], version: edited["version"], delete: true)["deleted"]
+    assert_equal 0, ask("feed_entries")["matching_entries"]
+  end
+
+  test "mistakes in what a source reported are explained, and nothing is stored" do
+    statement = { account_id: id(:checking), source: "First Harbor" }
+    posting = post("2025-03-04", hosting: 4_50, checking: -4_50).postings.last.id
+    stored = feed(:credit_card, { date: "2025-03-04", description: "Coffee", amount_cents: -4_50 }).entries.sole.id
+    {
+      [ "import", { **statement, rows: [ coffee(money_in: "4.50") ] } ] => "either money_in or money_out",
+      [ "import", { **statement, rows: [ coffee.except(:money_out) ] } ] => "either money_in or money_out",
+      [ "import", { **statement, rows: [ coffee(date: "3/4/2025") ] } ] => "date must be a real date as YYYY-MM-DD",
+      [ "import", { **statement, rows: [ coffee(description: "CO\0FFEE") ] } ] => "description can't contain a null character",
+      [ "import", { **statement, account_id: id(:hosting), rows: [ coffee ] } ] => "asset or a liability, because that's what sources report on\",\"accounts\"",
+      [ "match", { feed_entry: { id: stored, **report }, posting_id: posting } ] => "either an id alone, or a report",
+      [ "match", { feed_entry: coffee, posting_id: posting } ] => "either an id alone, or a report",
+      [ "match", { feed_entry: report.except(:source), posting_id: posting } ] => "Source can't be blank",
+      [ "match", { book_id: @rental, feed_entry: { id: stored }, posting_id: posting } ] => "No posting in this book",
+      [ "unmatch", { book_id: @rental, feed_entry_id: stored, posting_id: posting } ] => "No feed entry in this book"
+    }.each do |(tool, arguments), message|
+      assert_no_changes(-> { FeedEntry.pluck(:id, :lock_version, :posting_id) }) { assert_match message, refused(tool, **arguments), [ tool, arguments ].to_s }
+    end
   end
 
   test "entries can be limited to what's in a reconciliation, or in none" do
@@ -304,6 +443,13 @@ class McpToolsTest < ActiveSupport::TestCase
       postings: [ { account_id: id(:hosting), debit: "12.50" }, { account_id: id(:checking), credit: "12.50", description: "ACH" } ]
     }
 
+    def coffee(**) = { date: "2025-03-04", description: "Coffee", money_out: "4.50", ** }
+    def report(**) = { account_id: id(:checking), source: "First Harbor", **coffee(**) }
+
+    def paid(amount = "4.50")
+      { date: "2025-03-04", description: "Coffee", postings: [ { account_id: id(:hosting), debit: amount }, { account_id: id(:checking), credit: amount } ] }
+    end
+
     def id(account) = accounts(account).id
 
     def feed(account, *entries) = FeedImport.new(accounts(account), source: "First Harbor", entries:).tap { assert it.save, it.problems.to_s }
@@ -315,8 +461,8 @@ class McpToolsTest < ActiveSupport::TestCase
     def ask(tool, **) = JSON.parse(call(tool, **))
     def refused(tool, **) = call(tool, error: true, **)
 
-    def call(name, error: false, book_id: @studio, answers: Answers.new(Book.all), **arguments)
-      server = MCP::Server.new(tools: McpTools::TOOLS.values.flatten, server_context: { answers:, user: users(:owner) })
+    def call(name, error: false, book_id: @studio, answers: Answers.new(Book.all, users(:owner)), **arguments)
+      server = MCP::Server.new(tools: McpTools::TOOLS.values.flatten, server_context: { answers: })
       answer = JSON.parse(server.handle_json({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name:, arguments: { book_id:, **arguments }.compact } }.to_json))
 
       assert_equal error, answer.dig("result", "isError"), answer.to_json

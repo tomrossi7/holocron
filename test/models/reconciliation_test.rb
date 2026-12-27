@@ -248,7 +248,7 @@ class ReconciliationTest < ActiveSupport::TestCase
 
     [ { reconciliation: january }, { reconciliation: unsaved.call }, { reconciliation_id: january.id } ].each do |details|
       new_posting = { account: accounts(:checking), amount_cents: 1_00, **details }
-      new_entry = books(:studio).journal_entries.new(date: "2024-01-05", description: "New", recorded_by: users(:owner), notes: "Receipt", postings_attributes: [ new_posting, { account: accounts(:hosting), amount_cents: -1_00 } ])
+      new_entry = books(:studio).journal_entries.new(date: "2024-01-05", description: "New", recorded_by: users(:owner), postings_attributes: [ new_posting, { account: accounts(:hosting), amount_cents: -1_00 } ])
 
       assert_not new_entry.save
       assert_not edit(entry, postings: [ new_posting, { id: other.id } ])
