@@ -24,7 +24,7 @@ class JournalEntryTest < ActiveSupport::TestCase
   end
 
   test "the database refuses a fraction of a cent" do
-    entry_id = JournalEntry.insert!({ book_id: books(:studio).id, date: "2024-01-01", description: "Draft" }, returning: :id).first["id"]
+    entry_id = JournalEntry.insert!({ book_id: books(:studio).id, recorded_by_id: users(:owner).id, date: "2024-01-01", description: "Draft" }, returning: :id).first["id"]
 
     assert_database_refuses("CHECK constraint failed") do
       Posting.connection.execute <<~SQL
@@ -39,69 +39,65 @@ class JournalEntryTest < ActiveSupport::TestCase
   end
 
   test "a source's id can be used once in a book, however the entry is added" do
-    [ nil, "First Harbor" ].each do |source|
-      recording(source:, external_id: "1").save!
+    recording(external_id: "1").save!
 
-      assert_database_refuses("UNIQUE constraint failed") { recording(source:, external_id: "1").save! }
-    end
+    assert_database_refuses("UNIQUE constraint failed") { recording(external_id: "1").save!(validate: false) }
+  end
+
+  test "the database refuses an entry that nobody recorded" do
+    assert_database_refuses("NOT NULL constraint failed") { recording(recorded_by: nil).save!(validate: false) }
   end
 
   test "different sources can use the same id" do
-    recording(external_id: "1").save!(context: :recording)
+    recording(external_id: "1").save!
 
-    assert recording(external_id: "1", source: "Bayside", date: "2024-03-01").valid?(:recording)
-    assert_not recording(external_id: "1", date: "2024-03-01").valid?(:recording)
+    assert recording(external_id: "1", source: "Bayside", date: "2024-03-01").valid?
+    assert_not recording(external_id: "1", date: "2024-03-01").valid?
   end
 
   test "a source's id stays used, whatever the recorder says is distinct" do
-    entry = recording(external_id: "1").tap { it.save!(context: :recording) }
+    entry = recording(external_id: "1").tap { it.save! }
 
-    assert_not recording(external_id: "1", distinct_from: [ entry.id ]).valid?(:recording)
+    assert_not recording(external_id: "1", distinct_from: [ entry.id ]).valid?
   end
 
   test "a repeated amount on the same date needs every similar entry to be named" do
-    first = recording.tap { it.save!(context: :recording) }
-    assert_not recording.valid?(:recording)
+    first = recording.tap { it.save! }
+    assert_not recording.valid?
 
-    second = recording(distinct_from: [ first.id ]).tap { it.save!(context: :recording) }
-    assert_not recording(distinct_from: [ first.id, 0 ]).valid?(:recording)
-    assert recording(distinct_from: [ first.id, second.id ]).valid?(:recording)
+    second = recording(distinct_from: [ first.id ]).tap { it.save! }
+    assert_not recording(distinct_from: [ first.id, 0 ]).valid?
+    assert recording(distinct_from: [ first.id, second.id ]).valid?
   end
 
   test "only another source's dates are expected to differ" do
-    recording(date: "2024-01-10").save!(context: :recording)
+    recording(date: "2024-01-10").save!
 
-    assert recording(date: "2024-01-11").valid?(:recording)
-    assert_not recording(date: "2024-01-15", source: "Bayside").valid?(:recording)
-    assert_not recording(date: "2024-01-05", source: "Bayside").valid?(:recording)
-    assert recording(date: "2024-01-16", source: "Bayside").valid?(:recording)
+    assert recording(date: "2024-01-11").valid?
+    assert_not recording(date: "2024-01-15", source: "Bayside").valid?
+    assert_not recording(date: "2024-01-05", source: "Bayside").valid?
+    assert recording(date: "2024-01-16", source: "Bayside").valid?
   end
 
   test "a transfer is recognized from the second bank's side" do
-    recording(amounts: { savings: 500_00, checking: -500_00 }).save!(context: :recording)
+    recording(amounts: { savings: 500_00, checking: -500_00 }).save!
 
-    assert_not recording(source: "Bayside", date: "2024-01-02", amounts: { savings: 500_00, credit_card: -500_00 }).valid?(:recording)
+    assert_not recording(source: "Bayside", date: "2024-01-02", amounts: { savings: 500_00, credit_card: -500_00 }).valid?
   end
 
   test "a reversal isn't mistaken for the original, but the same payment split differently is questioned" do
-    recording(amounts: { hosting: 30_00, interest: 20_00, checking: -50_00 }).save!(context: :recording)
+    recording(amounts: { hosting: 30_00, interest: 20_00, checking: -50_00 }).save!
 
-    assert recording(amounts: { hosting: -30_00, interest: -20_00, checking: 50_00 }).valid?(:recording)
-    assert_not recording(amounts: { hosting: 50_00, checking: -50_00 }).valid?(:recording)
-  end
-
-  test "similar entries are only questioned when recording" do
-    2.times { post "2024-01-01", checking: 100_00, subscriptions: -100_00 }
-
-    assert_equal 200_00, accounts(:checking).balance(Date.new(2024, 1, 1))
+    assert recording(amounts: { hosting: -30_00, interest: -20_00, checking: 50_00 }).valid?
+    assert_not recording(amounts: { hosting: 50_00, checking: -50_00 }).valid?
   end
 
   test "an entry says who recorded it, and explains itself when it has no source record" do
-    assert_not recording(recorded_by: nil).valid?(:recording)
-    assert_not recording(source: nil).valid?(:recording)
-    assert_not recording(source: nil, source_record: nil, external_id: "1", notes: "Annual depreciation").valid?(:recording)
-    assert_not recording(source: nil, source_record: nil).valid?(:recording)
-    assert recording(source: nil, source_record: nil, notes: "Annual depreciation").valid?(:recording)
+    assert_not recording(recorded_by: nil).valid?
+    assert_not recording(source: nil).valid?
+    assert_not recording(source: nil, source_record: nil, external_id: "1", notes: "Annual depreciation").valid?
+    assert_not recording(source: nil, source_record: nil).valid?
+    assert recording(source: nil, source_record: nil, notes: "Annual depreciation").valid?
   end
 
   test "an edit changes only what it's given, and says who made it and when" do
@@ -234,22 +230,22 @@ class JournalEntryTest < ActiveSupport::TestCase
     changes.each do |name, change|
       with_id, with_record = [ { external_id: "TX-1" }, { external_id: nil } ].map { |details| { source_record: "#{name} #{details}", source: "#{name} #{details}", **details } }
       [ with_id, with_record ].each do |details|
-        entry = recording(**details).tap { it.save! }
+        entry = recording(**details, distinct_from: JournalEntry.ids).tap(&:save!)
         assert edit(entry, **change[entry])
 
-        assert_not recording(**details).valid?(:recording), "#{name} #{details}"
-        assert_equal details[:external_id].nil?, recording(**details, distinct_from: JournalEntry.ids).valid?(:recording)
+        assert_not recording(**details).valid?, "#{name} #{details}"
+        assert_equal details[:external_id].nil?, recording(**details, distinct_from: JournalEntry.ids).valid?
       end
     end
   end
 
   test "a source record that repeats is questioned only if its entry was edited" do
     entry = record
-    assert recording(date: "2024-02-01").valid?(:recording)
+    assert recording(date: "2024-02-01").valid?
 
     assert edit(entry, notes: "Checked")
-    assert_not recording(date: "2024-02-01").valid?(:recording)
-    assert recording(date: "2024-02-01", source: "Bayside").valid?(:recording)
+    assert_not recording(date: "2024-02-01").valid?
+    assert recording(date: "2024-02-01", source: "Bayside").valid?
   end
 
   test "a new entry has no editor, and an edit can't remove the only explanation" do
@@ -258,11 +254,10 @@ class JournalEntryTest < ActiveSupport::TestCase
     entry = record(source: nil, source_record: nil, notes: "Annual depreciation")
     assert_not edit(entry, notes: "")
     assert edit(record(date: "2024-02-01", notes: "Checked"), notes: nil)
-    assert edit(post("2024-03-01", checking: 1_00, hosting: -1_00), description: "No notes to begin with")
   end
 
   private
-    def record(**) = recording(**).tap { it.save!(context: :recording) }
+    def record(**) = recording(**).tap { it.save! }
 
     def amounts(entry) = entry.postings.to_h { [ it.account.name, it.amount_cents ] }
 

@@ -1,6 +1,6 @@
 class JournalEntry < ApplicationRecord
   belongs_to :book
-  belongs_to :recorded_by, class_name: "User", optional: true
+  belongs_to :recorded_by, class_name: "User"
   belongs_to :edited_by, class_name: "User", optional: true
   has_many :postings, inverse_of: :journal_entry
   accepts_nested_attributes_for :postings, allow_destroy: true
@@ -11,28 +11,22 @@ class JournalEntry < ApplicationRecord
   normalizes :source_record, :notes, with: -> { it.presence }
 
   validates :date, :description, presence: true
+  validates :source, presence: true, if: -> { external_id || source_record }
+  validates :notes, presence: { message: "must explain an entry that has no source_record" }, unless: :source_record
+  validates :external_id, uniqueness: { scope: [ :book_id, :source ], message: "is already recorded for this source" }, allow_nil: true
   validate :postings_balance
-  # The :recording context skips validations scoped to :update.
-  validate :reconciliations_still_hold, :matches_still_hold, if: :persisted?
-
-  validates :edited_by, absence: true, on: :create
-
-  with_options on: :update do
-    validates :edited_by, presence: true
-    validates :notes, presence: { message: "must explain an entry that has no source_record" }, if: :notes_was, unless: :source_record
-    validate :every_edit_names_its_editor
-  end
 
   # Ids of similar entries that whoever is recording this one says are different transactions.
   attribute :distinct_from, default: -> { [] }
 
-  # Extra rules for entries recorded through an interface: save(context: :recording).
-  with_options on: :recording do
-    validates :recorded_by, presence: true
-    validates :source, presence: true, if: -> { external_id || source_record }
-    validates :notes, presence: { message: "must explain an entry that has no source_record" }, unless: :source_record
-    validates :external_id, uniqueness: { scope: [ :book_id, :source ], message: "is already recorded for this source" }, allow_nil: true
+  with_options on: :create do
+    validates :edited_by, absence: true
     validate :similar_entries_are_distinct
+  end
+
+  with_options on: :update do
+    validates :edited_by, presence: true
+    validate :every_edit_names_its_editor, :reconciliations_still_hold, :matches_still_hold
   end
 
   scope :posted, -> { where(voided: false) }

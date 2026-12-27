@@ -80,7 +80,7 @@ class McpToolsTest < ActiveSupport::TestCase
   end
 
   test "search ignores case and treats wildcards literally" do
-    books(:studio).journal_entries.create!(date: "2024-05-01", description: "CAFÉ refund: 50% off", notes: "Ticket_9", postings_attributes: [
+    books(:studio).journal_entries.create!(date: "2024-05-01", description: "CAFÉ refund: 50% off", notes: "Ticket_9", recorded_by: users(:owner), postings_attributes: [
       { account: accounts(:checking), amount_cents: -1, description: "Wire 42" }, { account: accounts(:subscriptions), amount_cents: 1 }
     ])
 

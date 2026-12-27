@@ -120,7 +120,7 @@ class Answers
     entry = book.journal_entries.new(**fields.except(:postings), recorded_by: user, distinct_from: ids(fields[:distinct_from]),
       postings_attributes: fields[:postings].map { posting_attributes(book, it) })
     JournalEntry.transaction do
-      next respond(book, posted: entry(entry)) if entry.save(context: :recording)
+      next respond(book, posted: entry(entry)) if entry.save
 
       raise Error.new("Nothing was posted. #{entry.errors.full_messages.to_sentence}.", **conflicts(book, entry))
     end

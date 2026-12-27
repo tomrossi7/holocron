@@ -206,7 +206,7 @@ book = Book.create!(name: "Example Co")
 checking = book.accounts.create!(name: "Checking", kind: :asset)
 opening  = book.accounts.create!(name: "Opening balances", kind: :equity)
 
-entry = book.journal_entries.create!(date: "2026-01-01", description: "Opening balance", postings_attributes: [
+entry = book.journal_entries.create!(date: "2026-01-01", description: "Opening balance", recorded_by: user, notes: "Counted", postings_attributes: [
   { account: checking, amount_cents: 5_000_00 },
   { account: opening,  amount_cents: -5_000_00 }
 ])

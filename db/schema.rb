@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.2].define(version: 2026_12_27_205654) do
+ActiveRecord::Schema[8.2].define(version: 2026_12_27_205752) do
   create_table "accounts", force: :cascade do |t|
     t.integer "book_id", null: false
     t.string "name", null: false
@@ -63,10 +63,10 @@ ActiveRecord::Schema[8.2].define(version: 2026_12_27_205654) do
     t.integer "lock_version", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.integer "recorded_by_id"
+    t.integer "recorded_by_id", null: false
     t.integer "edited_by_id"
-    t.index "book_id, COALESCE(source, ''), external_id", name: "index_journal_entries_on_external_id", unique: true
     t.index ["book_id", "date"], name: "index_journal_entries_on_book_id_and_date"
+    t.index ["book_id", "source", "external_id"], name: "index_journal_entries_on_book_id_and_source_and_external_id", unique: true
     t.index ["book_id"], name: "index_journal_entries_on_book_id"
     t.index ["edited_by_id"], name: "index_journal_entries_on_edited_by_id"
     t.index ["id", "book_id"], name: "index_journal_entries_on_id_and_book_id", unique: true

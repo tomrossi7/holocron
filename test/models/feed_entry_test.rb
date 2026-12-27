@@ -192,7 +192,7 @@ class FeedEntryTest < ActiveSupport::TestCase
     assert_match "matched to feed entry #{matched.id}", entry.errors.full_messages.to_sentence
     [ partial.call, JournalEntry.find(split.id) ].each do |entry|
       entry.assign_attributes(edited_by: users(:owner), voided: true, distinct_from: [ split.id ])
-      assert_not entry.save(context: :recording)
+      assert_not entry.save
       assert_equal [ "Posting #{matched.posting_id} is matched to feed entry #{matched.id}, so keep its id, account and amount, or unmatch it first" ], entry.errors.full_messages
     end
     assert partial.call.update(edited_by: users(:owner), notes: "Checked")
