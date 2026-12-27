@@ -2,7 +2,7 @@
 
 <p>You're signed in as <strong><%= Current.user.email_address %></strong>.</p>
 
-<p>To let an assistant read your books, add this address to it as a connector:</p>
+<p>To let an assistant read your books, or record in them, add this address to it as a connector. You approve what it may do when it connects.</p>
 <p><code><%= McpController::URL %></code></p>
 
 <%= button_to "Sign out", session_path, method: :delete %>

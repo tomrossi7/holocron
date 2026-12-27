@@ -1,11 +1,13 @@
 class JournalEntry < ApplicationRecord
   belongs_to :book
+  belongs_to :recorded_by, class_name: "User", optional: true
+  belongs_to :edited_by, class_name: "User", optional: true
   has_many :postings, inverse_of: :journal_entry
   accepts_nested_attributes_for :postings, allow_destroy: true
 
-  attr_readonly :book_id, :source, :external_id, :source_record, :recorded_by, :created_at
+  attr_readonly :book_id, :source, :external_id, :source_record, :recorded_by_id, :created_at
 
-  normalizes :source, :external_id, :recorded_by, :edited_by, with: -> { it.strip.presence }
+  normalizes :source, :external_id, with: -> { it.strip.presence }
   normalizes :source_record, :notes, with: -> { it.presence }
 
   validates :date, :description, presence: true
@@ -59,11 +61,11 @@ class JournalEntry < ApplicationRecord
     self.postings.reset
   end
 
-  # Counts as a change even if it's the same person. So every edit has to say whose it is, and
+  # Counts as a change even if it's the same user. So every edit has to say whose it is, and
   # Rails checks the version even when only postings change.
-  def edited_by=(name)
+  def edited_by=(user)
     super
-    edited_by_will_change!
+    edited_by_id_will_change!
   end
 
   def saving? = @saving
@@ -105,7 +107,7 @@ class JournalEntry < ApplicationRecord
     end
 
     def every_edit_names_its_editor
-      errors.add(:edited_by, "must be given with each edit") if edited_by && !edited_by_changed?
+      errors.add(:edited_by, "must be given with each edit") if edited_by_id && !edited_by_id_changed?
     end
 
     # Finds matches by entry, because not every posting has to be loaded.

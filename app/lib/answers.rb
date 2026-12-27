@@ -1,4 +1,4 @@
-# Every interface answers with these, so each answer has one shape. A book is only ever found among the books given.
+# Every interface reads and writes through these, so each answer has one shape. A book is only ever found among the books given.
 class Answers
   class Error < StandardError
     attr_reader :details
@@ -8,6 +8,10 @@ class Answers
       @details = details
     end
   end
+
+  ENTRY_TEXT = %i[ description notes source external_id source_record ]
+  EDIT_TEXT = %i[ description notes ]
+  POSTING_FIELDS = %i[ account debit credit description ]
 
   # option says how the interface writes an option's name in a message, such as --account.
   def initialize(books, option: :to_s.to_proc)
@@ -113,6 +117,47 @@ class Answers
     end
   end
 
+  # The fields are as JSON gives them, except the date. The transaction takes SQLite's write lock before the
+  # entry is compared with those already recorded, so two requests can't both record one transaction.
+  def post(book:, user:, **fields)
+    book = find_book(book)
+    object(fields, "the entry", [ :date, *ENTRY_TEXT, :postings, :distinct_from ])
+    ENTRY_TEXT.each { text(it, fields[it]) }
+    raise Error.new("postings must be a list") unless fields[:postings].is_a?(Array)
+
+    entry = book.journal_entries.new(**fields.except(:postings), recorded_by: user, distinct_from: ids(fields[:distinct_from]),
+      postings_attributes: fields[:postings].map { posting_attributes(book, it) })
+    JournalEntry.transaction do
+      next respond(book, posted: entry(entry)) if entry.save(context: :recording)
+
+      raise Error.new("Nothing was posted. #{entry.errors.full_messages.to_sentence}.", **conflicts(book, entry))
+    end
+  end
+
+  # The transaction takes SQLite's write lock first, so a refusal shows what the edit ran into.
+  def edit(book:, user:, **changes)
+    book = find_book(book)
+    object(changes, "the edit", [ :id, :version, :date, *EDIT_TEXT, :postings, :voided ])
+    EDIT_TEXT.each { text(it, changes[it]) }
+    id, version = changes.delete(:id), changes.delete(:version)
+    raise Error.new("id and version must be whole numbers, as entries shows them") unless [ id, version ].all?(Integer)
+    raise Error.new("voided must be true or false") unless changes.fetch(:voided, false).in?([ true, false ])
+    raise Error.new("Say what to change: date, description, notes, postings or voided") if changes.empty?
+    changes[:postings] = edited_postings(book, changes[:postings]) if changes.key?(:postings)
+
+    JournalEntry.transaction do
+      entry = book.journal_entries.find_by(id:) || raise(Error.new("No journal entry in this book has the id #{id}"))
+      next respond(book, edited: entry(entry)) if entry.edit(version:, edited_by: user, **changes)
+
+      raise Error.new("Nothing was changed. #{entry.errors.full_messages.to_sentence}.", entry: entry(entry))
+    rescue ActiveRecord::StaleObjectError
+      raise Error.new("Nothing was changed. The entry is at version #{entry.lock_version}, not #{version}.", entry: entry(entry),
+        help: "It was edited after you read it, or your own edit already succeeded. If it still needs correcting, edit version #{entry.lock_version}.")
+    rescue ActiveRecord::RecordNotFound
+      raise Error.new("Nothing was changed. A posting's id must be one of this entry's. Leave the id out to add a posting.", entry: entry(entry))
+    end
+  end
+
   def find_book(name_or_id) = find(@books, name_or_id)
 
   def find(records, name_or_id)
@@ -141,8 +186,7 @@ class Answers
 
   def entry(entry)
     { id: entry.id, version: entry.lock_version, voided: (true if entry.voided?), date: entry.date, description: entry.description, notes: entry.notes,
-      **entry.slice(:source, :external_id, :source_record, :recorded_by).symbolize_keys,
-      edited_by: entry.edited_by, edited_at: (entry.updated_at if entry.edited_by),
+      **entry.slice(:source, :external_id, :source_record).symbolize_keys, edited_at: (entry.updated_at if entry.edited_by_id),
       postings: entry.postings.sort_by(&:id).map { posting(it) } }.compact
   end
 
@@ -167,8 +211,69 @@ class Answers
 
   def money(cents) = format("%.2f", cents / 100r)
 
+  def cents(amount, **details)
+    cents = amount[/\A\d{1,13}\.\d\d\z/]&.delete(".")&.to_i if amount.is_a?(String)
+    raise Error.new("Amounts are positive text with two decimals, such as \"1250.00\"", **details) unless cents&.positive?
+
+    cents
+  end
+
+  def ids(value)
+    return Array(value) if value.nil? || (value.is_a?(Array) && value.all?(Integer))
+
+    raise Error.new("distinct_from must be a list of entry ids")
+  end
+
+  def text(name, value)
+    return value if value.nil? || (value.is_a?(String) && value.exclude?("\0"))
+
+    raise Error.new("#{name.to_s.upcase_first} must be text, without null characters")
+  end
+
+  def object(value, name, fields = nil)
+    raise Error.new("Expected #{name} to be a JSON object") unless value.is_a?(Hash)
+    raise Error.new("Unknown field in #{name}: #{(value.keys - fields).first}", fields:) if fields && (value.keys - fields).any?
+
+    value
+  end
+
   private
     def option(name) = @option.call(name)
+
+    def posting_attributes(book, fields)
+      object(fields, "a posting", POSTING_FIELDS)
+      raise Error.new("Each posting needs either a debit or a credit", posting: fields) unless fields.key?(:debit) ^ fields.key?(:credit)
+
+      { account: find(book.accounts, text("account", fields[:account].to_s)), **fields.slice(:description).each_value { text("a posting's description", it) },
+        amount_cents: fields.key?(:debit) ? cents(fields[:debit], posting: fields) : -cents(fields[:credit], posting: fields) }
+    end
+
+    def edited_postings(book, postings)
+      raise Error.new("postings must be a list") unless postings.is_a?(Array)
+
+      postings.map { |fields|
+        attributes = posting_attributes(book, object(fields, "a posting", [ :id, *POSTING_FIELDS ]).except(:id))
+        next attributes if fields[:id].nil?
+        raise Error.new("A posting's id must be a whole number, as entries shows it", posting: fields) unless fields[:id].is_a?(Integer)
+
+        { id: fields[:id], **attributes }
+      }.tap { |kept| raise Error.new("Each posting's id can appear only once") if kept.filter_map { it[:id] }.uniq! }
+    end
+
+    # What the entry collided with, so the agent can compare them.
+    def conflicts(book, entry)
+      if entry.errors.of_kind?(:external_id, :taken)
+        { recorded_as: entry(book.journal_entries.find_by!(entry.slice(:source, :external_id))),
+          help: "To correct it, or to bring it back if it's voided, use edit" }
+      elsif entry.errors.of_kind?(:base, :similar)
+        similar = entry.similar_entries.order(:date, :id).preload(postings: [ :account, :feed_entry ]).to_a
+        { similar_entries: similar.map { entry(it) },
+          help: "If one of these is this transaction, it's already recorded, even if it was edited or voided since. Use edit if it needs correcting. " \
+            "If all of them are different transactions, post again with distinct_from: #{similar.map(&:id).sort}" }
+      else
+        {}
+      end
+    end
 
     def paging(name, records, limit, offset)
       count, next_offset = records.count, offset + limit

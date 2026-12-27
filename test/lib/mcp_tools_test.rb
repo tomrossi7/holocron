@@ -22,7 +22,7 @@ class McpToolsTest < ActiveSupport::TestCase
       "feed_entries" => [ { book: "Studio", search: "zebra", metadata: true }, %w[ --book Studio --search zebra --metadata ] ],
       "reconciliations" => [ { book: "Studio", id: @reconciliation.id }, [ "--book", "Studio", "--id", @reconciliation.id.to_s ] ]
     }
-    assert_equal questions.keys, McpTools::ALL.map(&:tool_name)
+    assert_equal questions.keys, McpTools::TOOLS["read"].map(&:tool_name)
 
     questions.each do |tool, (arguments, options)|
       output = StringIO.new
@@ -47,7 +47,22 @@ class McpToolsTest < ActiveSupport::TestCase
       assert_no_match(/--|holocron/, refused.to_json)
     end
     assert_equal [ "Rental", "Studio" ], call_tool("accounts", error: true, book: "Studo")["books"]
-    assert_no_match(/--[a-z]|bin\/holocron/, McpTools::ALL.map(&:to_h).to_json + McpTools::INSTRUCTIONS)
+    assert_no_match(/--[a-z]|bin\/holocron/, McpTools::TOOLS.values.flatten.map(&:to_h).to_json + McpTools::INSTRUCTIONS)
+  end
+
+  test "an entry is posted and corrected for the signed-in user, who the assistant can't choose" do
+    entry = { book: "Studio", date: "2024-05-01", description: "Parking", notes: "Paid in cash, as the owner said",
+      postings: [ { account: "Hosting", debit: "12.50" }, { account: "Checking", credit: "12.50" } ] }
+    posted = call_tool("post", **entry)["posted"]
+    call "post", error: true, **entry, date: "2024-05-02", recorded_by: users(:bookkeeper).email_address
+
+    hosting, checking = posted["postings"].map(&:symbolize_keys)
+    edited = call_tool("edit", book: "Studio", id: posted["id"], version: posted["version"], notes: "It was 13.00",
+      postings: [ { **hosting, debit: "13.00" }, { **checking, credit: "13.00" } ])["edited"]
+
+    assert_equal [ posted["id"], 1, "13.00" ], [ edited["id"], edited["version"], edited["postings"].first["debit"] ]
+    assert_equal [ users(:owner) ] * 2, JournalEntry.find(posted["id"]).then { [ it.recorded_by, it.edited_by ] }
+    assert_equal [ edited ], call_tool("entries", book: "Studio", id: posted["id"])["entries"]
   end
 
   test "an argument too large for the database is refused, not passed to it" do
@@ -60,7 +75,7 @@ class McpToolsTest < ActiveSupport::TestCase
     def call_tool(...) = JSON.parse(call(...))
 
     def call(name, error: false, **arguments)
-      server = MCP::Server.new(tools: McpTools::ALL, server_context: { answers: Answers.new(Book.all) })
+      server = MCP::Server.new(tools: McpTools::TOOLS.values.flatten, server_context: { answers: Answers.new(Book.all), user: users(:owner) })
       answer = server.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name:, arguments: } })
 
       assert_equal error, answer.dig(:result, :isError), answer.to_json

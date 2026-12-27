@@ -17,7 +17,8 @@ class McpController < ActionController::API
 
   def handle
     server = MCP::Server.new(name: "holocron", title: "Holocron", instructions: McpTools::INSTRUCTIONS,
-      tools: McpTools::ALL, server_context: { answers: Answers.new(books) }, configuration: CONFIGURATION)
+      tools: McpTools.allowed(doorkeeper_token.scopes), configuration: CONFIGURATION,
+      server_context: { answers: Answers.new(books), user: User.find(doorkeeper_token.resource_owner_id) })
     transport = MCP::Server::Transports::StreamableHTTPTransport.new(server,
       stateless: true, serve_subscriptions_listen: false, allowed_hosts: [ URI(URL).host ])
 
@@ -32,11 +33,12 @@ class McpController < ActionController::API
   end
 
   private
-    # Every login reads every book. The tools find a book only among these, so memberships narrow them here.
+    # Every login reads every book, and writes to it with that permission. The tools find a book only among
+    # these, so memberships narrow them here.
     def books = Book.all
 
     def authenticate
-      return if doorkeeper_token&.acceptable?(:read) && doorkeeper_token.resource == URL
+      return if doorkeeper_token&.accessible? && doorkeeper_token.resource == URL
 
       response.headers["WWW-Authenticate"] = %(Bearer resource_metadata="#{METADATA_URL}")
       head :unauthorized

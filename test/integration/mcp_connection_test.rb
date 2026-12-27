@@ -63,7 +63,7 @@ class McpConnectionTest < ActionDispatch::IntegrationTest
 
           post server["token_endpoint"], params: { grant_type: "refresh_token", refresh_token:, client_id: }
           mcp response.parsed_body.fetch("access_token"), "tools/list"
-          assert_equal McpTools::ALL.map(&:tool_name), response.parsed_body.dig("result", "tools").pluck("name")
+          assert_equal McpTools::TOOLS["read"].map(&:tool_name), response.parsed_body.dig("result", "tools").pluck("name")
         end
       end
       assert_empty secrets.select { log.include?(it) }, "Secrets in the log"
@@ -85,6 +85,16 @@ class McpConnectionTest < ActionDispatch::IntegrationTest
 
     get oauth_authorization_url, params: request
     assert_select "form"
+  end
+
+  test "the approval page says what reading and writing each allow" do
+    application = Doorkeeper::Application.create!(name: "Assistant", redirect_uri: "https://assistant.example/callback", confidential: false)
+    sign_in_as users(:owner)
+
+    get oauth_authorization_url, params: { client_id: application.uid, redirect_uri: application.redirect_uri, response_type: "code", scope: "read write",
+      resource: McpController::URL, code_challenge: SecureRandom.urlsafe_base64(32), code_challenge_method: "S256" }
+
+    assert_equal I18n.t("doorkeeper.scopes").values_at(:read, :write), css_select("#oauth-permissions li").map { it.text.strip }
   end
 
   # Works around Doorkeeper 6.0.0. Remove this with the uncached line in AuthorizationsController.

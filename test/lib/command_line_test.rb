@@ -120,7 +120,7 @@ class CommandLineTest < ActiveSupport::TestCase
 
   test "a voided entry is shown only by its id, and never counted" do
     entry = post("2026-01-01", checking: 9_00, hosting: -9_00)
-    edit("id" => entry.id, "version" => 0, "edited_by" => "Test agent", "voided" => true)
+    edit("id" => entry.id, "version" => 0, "edited_by" => "owner@example.com", "voided" => true)
 
     account = [ "entries", "--book", "Studio", "--account", "Checking", "--from", "2026-01-01" ]
     [ account, [ *account, "--unmatched" ], [ *account, "--id", entry.id.to_s ] ].each { assert_equal "0.00", holocron(*it)["account"]["net_activity"] }
@@ -132,7 +132,7 @@ class CommandLineTest < ActiveSupport::TestCase
 
   test "a voided entry's source is still listed, because its ids are still used" do
     posted = holocron("post", "--book", "Studio", input: SUBMISSION)["posted"]
-    edit(**posted.slice("id", "version"), "edited_by" => "Test agent", "voided" => true)
+    edit(**posted.slice("id", "version"), "edited_by" => "owner@example.com", "voided" => true)
 
     assert_equal [ "First Harbor" ], holocron("books")["books"].last["sources"]
   end
@@ -203,7 +203,8 @@ class CommandLineTest < ActiveSupport::TestCase
   test "a posted entry reads back with everything that was recorded" do
     posted = holocron("post", "--book", "Studio", input: SUBMISSION)["posted"]
 
-    assert_equal SUBMISSION, posted.except("id", "version").merge("postings" => posted["postings"].map { it.except("id") })
+    assert_equal SUBMISSION.except("recorded_by"), posted.except("id", "version").merge("postings" => posted["postings"].map { it.except("id") })
+    assert_equal users(:owner), JournalEntry.find(posted["id"]).recorded_by
     assert_equal posted, holocron("entries", "--book", "Studio", "--id", posted["id"].to_s)["entries"].sole
     assert_equal [ "First Harbor" ], holocron("books")["books"].last["sources"]
   end
@@ -238,7 +239,8 @@ class CommandLineTest < ActiveSupport::TestCase
       { "distinct_from" => 1 } => "must be a list of entry ids",
       { "date" => "3/4/2025" } => "YYYY-MM-DD",
       { "memo" => "Oops" } => "Unknown field in the entry: memo",
-      { "recorded_by" => nil } => "Recorded by can't be blank"
+      { "book" => "Rental" } => "Unknown field in the entry: book",
+      { "recorded_by" => "stranger@example.com" } => "recorded_by must be the email address"
     }.each do |change, message|
       assert_no_difference(-> { JournalEntry.count }) { assert_match message, error("post", "--book", "Studio", input: { **SUBMISSION, **change })["error"] }
     end
@@ -249,11 +251,12 @@ class CommandLineTest < ActiveSupport::TestCase
   test "an edit reads back, and an outdated one shows the current entry" do
     posted = holocron("post", "--book", "Studio", input: SUBMISSION)["posted"]
     hosting, checking = posted["postings"]
-    change = { **posted.slice("id", "version"), "edited_by" => "Editor", "notes" => "Interest is 2.50 of it",
+    change = { **posted.slice("id", "version"), "edited_by" => "bookkeeper@example.com", "notes" => "Interest is 2.50 of it",
       "postings" => [ { **hosting, "debit" => "10.00" }, checking.except("description"), { "id" => nil, "account" => "Interest", "debit" => "2.50" } ] }
     edited = edit(change)
 
-    assert_equal [ 1, "Editor", *SUBMISSION.values_at("date", "source_record", "recorded_by") ], edited.values_at("version", "edited_by", "date", "source_record", "recorded_by")
+    assert_equal [ 1, *SUBMISSION.values_at("date", "source_record") ], edited.values_at("version", "date", "source_record")
+    assert_equal users(:bookkeeper), JournalEntry.find(posted["id"]).edited_by
     assert_equal [ { **hosting, "debit" => "10.00" }, checking ], edited["postings"].first(2)
     assert_equal edited, holocron("entries", "--book", "Studio", "--id", posted["id"].to_s)["entries"].sole
 
@@ -276,13 +279,14 @@ class CommandLineTest < ActiveSupport::TestCase
       { "description" => " " } => "Description can't be blank",
       { "date" => nil } => "YYYY-MM-DD",
       { "voided" => "yes" } => "true or false",
-      { "voided" => true, "edited_by" => nil } => "Edited by can't be blank",
+      { "voided" => true, "edited_by" => nil } => "edited_by must be the email address",
       { "voided" => true, "version" => nil } => "whole numbers",
       { "source" => "Bayside" } => "Unknown field in the edit: source",
+      { "description" => "Changed", "user" => "owner@example.com" } => "Unknown field in the edit: user",
       {} => "Say what to change"
     }.each do |change, message|
       assert_no_changes(-> { [ entry.reload.attributes, entry.postings.map(&:attributes) ] }) do
-        assert_match message, error("edit", "--book", "Studio", input: { "id" => entry.id, "version" => 0, "edited_by" => "Editor", **change })["error"]
+        assert_match message, error("edit", "--book", "Studio", input: { "id" => entry.id, "version" => 0, "edited_by" => "owner@example.com", **change })["error"]
       end
     end
   end
@@ -291,7 +295,7 @@ class CommandLineTest < ActiveSupport::TestCase
     with_copied_database do |database|
       posted = JSON.parse(run_executable("post", "--book", "Studio", database:, stdin_data: SUBMISSION.to_json).first)["posted"]
       results = 4.times.map { |number|
-        Thread.new { run_executable("edit", "--book", "Studio", database:, stdin_data: { **posted.slice("id", "version"), "edited_by" => "Agent #{number}", "notes" => "Note #{number}" }.to_json) }
+        Thread.new { run_executable("edit", "--book", "Studio", database:, stdin_data: { **posted.slice("id", "version"), "edited_by" => "owner@example.com", "notes" => "Note #{number}" }.to_json) }
       }.map(&:value)
 
       won, refused = results.partition { |_, _, status| status.success? }
@@ -559,11 +563,11 @@ class CommandLineTest < ActiveSupport::TestCase
     january = reconcile(STATEMENT.merge("date" => "2024-01-31", "reported_balance" => "59700.00", "outstanding" => []))["recorded"]["id"]
     entry = holocron("entries", "--book", "Studio", "--from", "2024-01-10", "--to", "2024-01-10")["entries"].sole
     posting = entry["postings"].first["id"]
-    assert_match "reconciliation #{january}", error("edit", "--book", "Studio", input: { "id" => entry["id"], "version" => 0, "edited_by" => "Test agent", "voided" => true })["error"]
+    assert_match "reconciliation #{january}", error("edit", "--book", "Studio", input: { "id" => entry["id"], "version" => 0, "edited_by" => "owner@example.com", "voided" => true })["error"]
 
     assert_equal "9700.00", reconcile({ "version" => 0, "detach" => [ posting ] }, "--reconciliation", january)["changed"]["difference"]
 
-    edited = edit("id" => entry["id"], "version" => 0, "edited_by" => "Test agent", "description" => "Client payment")
+    edited = edit("id" => entry["id"], "version" => 0, "edited_by" => "owner@example.com", "description" => "Client payment")
     assert_match "version 1, not 0", reconcile_error({ "version" => 1, "attach" => [ { "id" => posting, "version" => 0 } ] }, "--reconciliation", january)["error"]
     assert_equal "0.00", reconcile({ "version" => 1, "attach" => [ { "id" => posting, "version" => edited["version"] } ] }, "--reconciliation", january)["changed"]["difference"]
     assert_match "already in this reconciliation", reconcile_error({ "version" => 2, "attach" => [ { "id" => posting, "version" => edited["version"] } ] }, "--reconciliation", january)["error"]
@@ -632,10 +636,10 @@ class CommandLineTest < ActiveSupport::TestCase
 
   test "an edit and an acceptance at once can't leave an accepted posting changed" do
     with_copied_database do |database|
-      entry = { "date" => "2024-01-02", "description" => "Repair", "recorded_by" => "Test agent", "notes" => "Receipt", "postings" => [ { "account" => "Hosting", "debit" => "45.00" }, { "account" => "Checking", "credit" => "45.00" } ] }
+      entry = { "date" => "2024-01-02", "description" => "Repair", "recorded_by" => "owner@example.com", "notes" => "Receipt", "postings" => [ { "account" => "Hosting", "debit" => "45.00" }, { "account" => "Checking", "credit" => "45.00" } ] }
       posted = JSON.parse(run_executable("post", "--book", "Studio", database:, stdin_data: entry.to_json).first)["posted"]
       hosting, checking = posted["postings"].pluck("id")
-      edit = { "id" => posted["id"], "version" => 0, "edited_by" => "Editor", "postings" => [ { "id" => hosting, "account" => "Hosting", "debit" => "54.00" }, { "id" => checking, "account" => "Checking", "credit" => "54.00" } ] }
+      edit = { "id" => posted["id"], "version" => 0, "edited_by" => "owner@example.com", "postings" => [ { "id" => hosting, "account" => "Hosting", "debit" => "54.00" }, { "id" => checking, "account" => "Checking", "credit" => "54.00" } ] }
       accept = STATEMENT.merge("reported_balance" => "-45.00", "postings" => [ { "id" => checking, "version" => 0 } ])
 
       outcomes = [ [ "edit", edit ], [ "reconcile", accept, "--account", "Checking" ] ].map { |command, input, *options|
@@ -664,7 +668,7 @@ class CommandLineTest < ActiveSupport::TestCase
 
     SUBMISSION = {
       "date" => "2025-03-04", "description" => "Café hosting", "notes" => "Same as last month", "source" => "First Harbor", "external_id" => "TX-1",
-      "source_record" => " 2025-03-04,TX-1,\"ACH HOST CO\",-12.50", "recorded_by" => "Test agent",
+      "source_record" => " 2025-03-04,TX-1,\"ACH HOST CO\",-12.50", "recorded_by" => "owner@example.com",
       "postings" => [ { "account" => "Hosting", "debit" => "12.50" }, { "account" => "Checking", "credit" => "12.50", "description" => "ACH" } ]
     }
 

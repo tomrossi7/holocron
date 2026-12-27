@@ -1,3 +1,7 @@
 owner:
   email_address: owner@example.com
   password_digest: <%= BCrypt::Password.create("correct horse battery", cost: BCrypt::Engine::MIN_COST) %>
+
+bookkeeper:
+  email_address: bookkeeper@example.com
+  password_digest: <%= BCrypt::Password.create("staple battery horse", cost: BCrypt::Engine::MIN_COST) %>

@@ -90,7 +90,7 @@ class CommandLine
       echo '{ "date": "2025-03-04", "description": "Office rent and parking",
         "source": "First Bank checking 1234", "external_id": "TX-88213",
         "source_record": "2025-03-04,TX-88213,ACH DEBIT ACME PROPERTIES,-1250.00",
-        "recorded_by": "Your name, and model if you are an AI",
+        "recorded_by": "sam@example.com",
         "notes": "Split from the March invoice.",
         "postings": [ { "account": "Rent", "debit": "1200.00" },
                       { "account": "Parking", "debit": "50.00" },
@@ -101,7 +101,7 @@ class CommandLine
                    Use the name that books lists, if it's there: ids are matched per source.
     external_id    The source's own id for the transaction. Leave it out if it has none.
     source_record  The original line or record, copied exactly, in any format.
-    recorded_by    Required.
+    recorded_by    Required. The email address of the Holocron user you're recording this for.
     notes          Why you chose these accounts, when the source record doesn't make it
                    plain. Required without a source_record.
 
@@ -119,7 +119,7 @@ class CommandLine
 
     Correcting an entry:
 
-      echo '{ "id": 87, "version": 0, "edited_by": "Your name, and model if you are an AI",
+      echo '{ "id": 87, "version": 0, "edited_by": "sam@example.com",
         "notes": "Split from the March invoice. Parking was 60.00, not 50.00.",
         "postings": [ { "id": 201, "account": "Rent", "debit": "1190.00" },
                       { "id": 202, "account": "Parking", "debit": "60.00" },
@@ -131,7 +131,8 @@ class CommandLine
     id, version    From entries. If the entry has changed since that version, the edit is refused
                    and you get the current one. Look at it before you edit again. If you don't
                    know whether an edit succeeded, look at the entry.
-    edited_by      Required every time. The entry names only its latest editor.
+    edited_by      Required every time: a user's email address, as for recorded_by. The entry keeps
+                   only its latest editor.
     What to change: any of date, description, notes, postings and voided. Whatever you leave out
                    stays as it is. Earlier values aren't kept, so if a reader will need to know
                    what changed or why, say so in notes. notes replaces the old text.
@@ -272,8 +273,6 @@ class CommandLine
     what was outstanding.
   TEXT
 
-  TEXT_FIELDS = %w[ date description source external_id source_record recorded_by notes ]
-  EDIT_TEXT_FIELDS = %w[ date description notes edited_by ]
   STATEMENT_FIELDS = %w[ date reported_balance source ]
   FEED_TEXT_FIELDS = %w[ date description external_id ]
 
@@ -396,56 +395,35 @@ class CommandLine
     end
 
     def post
-      entry = book.journal_entries.new(submission)
-      JournalEntry.transaction do
-        next respond(posted: entry(entry)) if entry.save(context: :recording)
+      fields = submitted("the entry")
+      fields["source_record"] = fields["source_record"].to_json if fields["source_record"].is_a?(Hash) || fields["source_record"].is_a?(Array)
+      fields["date"] = date(fields["date"].to_s)
 
-        raise Error.new("Nothing was posted. #{entry.errors.full_messages.to_sentence}.", **conflicts(entry))
-      end
+      answers.post(**fields.deep_symbolize_keys.except(:recorded_by), book: @options[:book], user: user("recorded_by", fields["recorded_by"]))
+    rescue OptionParser::InvalidArgument => error
+      raise Error.new("Can't read the entry: #{error.message}")
     end
 
-    # The transaction takes SQLite's write lock first, so a refusal shows what the edit ran into.
     def edit
-      changes = edit_submission
-      id, version = changes.delete(:id), changes.delete(:version)
-
-      JournalEntry.transaction do
-        entry = book.journal_entries.find_by(id:) || raise(Error.new("No journal entry in this book has the id #{id}"))
-        next respond(edited: entry(entry)) if entry.edit(version:, **changes)
-
-        raise Error.new("Nothing was changed. #{entry.errors.full_messages.to_sentence}.", entry: entry(entry))
-      rescue ActiveRecord::StaleObjectError
-        raise Error.new("Nothing was changed. The entry is at version #{entry.lock_version}, not #{version}.", entry: entry(entry),
-          help: "It was edited after you read it, or your own edit already succeeded. If it still needs correcting, edit version #{entry.lock_version}.")
-      rescue ActiveRecord::RecordNotFound
-        raise Error.new("Nothing was changed. A posting's id must be one of this entry's. Leave the id out to add a posting.", entry: entry(entry))
-      end
-    end
-
-    def edit_submission
-      fields = object(read_json("the edit"), "the edit", %w[ id version ] + EDIT_TEXT_FIELDS + %w[ postings voided ])
-      EDIT_TEXT_FIELDS.each { text(it, fields[it]) }
-      raise Error.new("id and version must be whole numbers, as entries shows them") unless fields.values_at("id", "version").all?(Integer)
-      raise Error.new("voided must be true or false") unless fields.fetch("voided", false).in?([ true, false ])
-      raise Error.new("Say what to change: date, description, notes, postings or voided") if fields.except("id", "version", "edited_by").empty?
-
+      fields = submitted("the edit")
       fields["date"] = date(fields["date"].to_s) if fields.key?("date")
-      fields["postings"] = edited_postings(fields["postings"]) if fields.key?("postings")
-      fields.symbolize_keys
+
+      answers.edit(**fields.deep_symbolize_keys.except(:edited_by), book: @options[:book], user: user("edited_by", fields["edited_by"]))
     rescue OptionParser::InvalidArgument => error
       raise Error.new("Can't read the edit: #{error.message}")
     end
 
-    def edited_postings(postings)
-      raise Error.new("postings must be a list") unless postings.is_a?(Array)
+    # The book and the user are passed beside these fields, and would silently replace ones of the same name.
+    def submitted(name)
+      fields = object(read_json(name), name)
+      raise Error.new("Unknown field in #{name}: #{(fields.keys & %w[ book user ]).first}") if fields.keys.intersect?(%w[ book user ])
 
-      postings.map { |fields|
-        attributes = posting_attributes(object(fields, "a posting", %w[ id account debit credit description ]).except("id"))
-        next attributes if fields["id"].nil?
-        raise Error.new("A posting's id must be a whole number, as entries shows it", posting: fields) unless fields["id"].is_a?(Integer)
+      fields
+    end
 
-        { id: fields["id"], **attributes }
-      }.tap { |kept| raise Error.new("Each posting's id can appear only once") if kept.filter_map { it[:id] }.uniq! }
+    # The command line doesn't sign anyone in. It takes the agent's word for which user it's working for.
+    def user(field, email_address)
+      User.find_by(email_address: text(field, email_address)) || raise(Error.new("#{field} must be the email address of one of this Holocron's users"))
     end
 
     def read_json(name)
@@ -455,67 +433,6 @@ class CommandLine
       JSON.parse(input)
     rescue JSON::ParserError => error
       raise Error.new("Can't read #{name}: #{error.message}")
-    end
-
-    def submission
-      fields = object(read_json("the entry"), "the entry", TEXT_FIELDS + %w[ postings distinct_from ])
-      fields["source_record"] = fields["source_record"].to_json if fields["source_record"].is_a?(Hash) || fields["source_record"].is_a?(Array)
-      TEXT_FIELDS.each { text(it, fields[it]) }
-      raise Error.new("postings must be a list") unless fields["postings"].is_a?(Array)
-
-      { **fields.except("postings"), "date" => date(fields["date"].to_s), "distinct_from" => ids(fields["distinct_from"]),
-        "postings_attributes" => fields["postings"].map { posting_attributes(it) } }
-    rescue OptionParser::InvalidArgument => error
-      raise Error.new("Can't read the entry: #{error.message}")
-    end
-
-    def ids(value)
-      return Array(value) if value.nil? || (value.is_a?(Array) && value.all?(Integer))
-
-      raise Error.new("distinct_from must be a list of entry ids")
-    end
-
-    def posting_attributes(fields)
-      object(fields, "a posting", %w[ account debit credit description ])
-      raise Error.new("Each posting needs either a debit or a credit", posting: fields) unless fields.key?("debit") ^ fields.key?("credit")
-
-      { account: find(book.accounts, text("account", fields["account"].to_s)), **fields.slice("description").symbolize_keys.each_value { text("a posting's description", it) },
-        amount_cents: fields.key?("debit") ? cents(fields["debit"], posting: fields) : -cents(fields["credit"], posting: fields) }
-    end
-
-    def cents(amount, **details)
-      cents = amount[/\A\d{1,13}\.\d\d\z/]&.delete(".")&.to_i if amount.is_a?(String)
-      raise Error.new("Amounts are positive text with two decimals, such as \"1250.00\"", **details) unless cents&.positive?
-
-      cents
-    end
-
-    def text(name, value)
-      return value if value.nil? || (value.is_a?(String) && value.exclude?("\0"))
-
-      raise Error.new("#{name.upcase_first} must be text, without null characters")
-    end
-
-    def object(value, name, fields)
-      raise Error.new("Expected #{name} to be a JSON object") unless value.is_a?(Hash)
-      raise Error.new("Unknown field in #{name}: #{(value.keys - fields).first}", fields:) if (value.keys - fields).any?
-
-      value
-    end
-
-    # What the entry collided with, so the agent can compare them.
-    def conflicts(entry)
-      if entry.errors.of_kind?(:external_id, :taken)
-        { recorded_as: entry(book.journal_entries.find_by!(entry.slice(:source, :external_id))),
-          help: "To correct it, or to bring it back if it's voided, use edit" }
-      elsif entry.errors.of_kind?(:base, :similar)
-        similar = entry.similar_entries.order(:date, :id).preload(postings: [ :account, :feed_entry ]).to_a
-        { similar_entries: similar.map { entry(it) },
-          help: "If one of these is this transaction, it's already recorded, even if it was edited or voided since. Use edit if it needs correcting. " \
-            "If all of them are different transactions, post again with distinct_from: #{similar.map(&:id).sort}" }
-      else
-        {}
-      end
     end
 
     def import
@@ -688,7 +605,7 @@ class CommandLine
 
     def answers = @answers ||= Answers.new(Book.all, option: ->(name) { "--#{name}" })
 
-    delegate :find, :entry, :feed_entry, :reconciliation, :reference, :money, to: :answers, private: true
+    delegate :find, :entry, :feed_entry, :reconciliation, :reference, :money, :cents, :ids, :text, :object, to: :answers, private: true
 
     def books = read(:books)
     def accounts = read(:accounts)

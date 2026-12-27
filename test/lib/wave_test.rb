@@ -25,8 +25,8 @@ class WaveTest < ActiveSupport::TestCase
 
   test "importing again leaves edited and voided entries alone" do
     edited, voided = [ "101", "102" ].map { @book.journal_entries.find_by!(external_id: it) }
-    assert edited.edit(version: 0, edited_by: "Editor", date: "2020-01-01")
-    assert voided.edit(version: 0, edited_by: "Editor", voided: true)
+    assert edited.edit(version: 0, edited_by: users(:owner), date: "2020-01-01")
+    assert voided.edit(version: 0, edited_by: users(:owner), voided: true)
 
     assert_no_changes(-> { JournalEntry.order(:id).map(&:attributes) }) { WaveImport.new(@book, "#{@directory}/accounting.csv").call }
   end

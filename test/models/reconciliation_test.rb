@@ -231,8 +231,8 @@ class ReconciliationTest < ActiveSupport::TestCase
     stale = JournalEntry.find(paid.journal_entry_id).tap { it.postings.load }
     record(postings: versions(paid))
 
-    assert_not stale.update(edited_by: "Editor", postings_attributes: amounts(stale, -54_00))
-    assert_not stale.reload.edit(version: 0, edited_by: "Editor", voided: true)
+    assert_not stale.update(edited_by: users(:owner), postings_attributes: amounts(stale, -54_00))
+    assert_not stale.reload.edit(version: 0, edited_by: users(:owner), voided: true)
   end
 
   test "a transfer is dated by the earliest statement either side is in" do
@@ -251,7 +251,7 @@ class ReconciliationTest < ActiveSupport::TestCase
 
     [ { reconciliation: january }, { reconciliation: unsaved.call }, { reconciliation_id: january.id } ].each do |details|
       new_posting = { account: accounts(:checking), amount_cents: 1_00, **details }
-      new_entry = books(:studio).journal_entries.new(date: "2024-01-05", description: "New", recorded_by: "Test agent", notes: "Receipt", postings_attributes: [ new_posting, { account: accounts(:hosting), amount_cents: -1_00 } ])
+      new_entry = books(:studio).journal_entries.new(date: "2024-01-05", description: "New", recorded_by: users(:owner), notes: "Receipt", postings_attributes: [ new_posting, { account: accounts(:hosting), amount_cents: -1_00 } ])
 
       assert_not new_entry.save
       assert_not new_entry.save(context: :recording)
@@ -275,7 +275,7 @@ class ReconciliationTest < ActiveSupport::TestCase
     january = record(reported_balance_cents: -50_00, postings: versions(split.postings.first))
     partial = -> { JournalEntry.eager_load(:postings).where(postings: { account: accounts(:savings, :subscriptions) }).find(split.id) }
 
-    [ { voided: true }, { date: "2024-02-01" } ].each { assert_not partial.call.update(edited_by: "Editor", **it) }
+    [ { voided: true }, { date: "2024-02-01" } ].each { assert_not partial.call.update(edited_by: users(:owner), **it) }
     assert_equal accounts(:checking).balance(january.date), january.accepted_balance
   end
 

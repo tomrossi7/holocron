@@ -13,12 +13,14 @@ Doorkeeper.configure do
   access_token_methods :from_bearer_authorization
   allow_token_introspection false
 
+  # An assistant that doesn't say what it wants can only read.
   default_scopes :read
+  optional_scopes :write
 
   # An assistant names itself with the https URL of a document it publishes, as Claude and ChatGPT do, so a
   # person connects with only the MCP address (draft-ietf-oauth-client-id-metadata-document). Any assistant
-  # may, with read access at most. The reply to such a client has to carry the issuer (RFC 9207).
-  use_client_id_metadata_documents scopes: %w[ read ]
+  # may. The reply to such a client has to carry the issuer (RFC 9207).
+  use_client_id_metadata_documents scopes: %w[ read write ]
   issuer Rails.configuration.x.url
 
   # An assistant that runs on its user's own computer, as Claude Code and Cursor do, is sent back to

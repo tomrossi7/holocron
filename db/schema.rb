@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.2].define(version: 2026_12_26_152000) do
+ActiveRecord::Schema[8.2].define(version: 2026_12_27_120000) do
   create_table "accounts", force: :cascade do |t|
     t.integer "book_id", null: false
     t.string "name", null: false
@@ -60,16 +60,18 @@ ActiveRecord::Schema[8.2].define(version: 2026_12_26_152000) do
     t.string "source"
     t.string "external_id"
     t.text "source_record"
-    t.string "recorded_by"
-    t.string "edited_by"
     t.boolean "voided", default: false, null: false
     t.integer "lock_version", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.integer "recorded_by_id"
+    t.integer "edited_by_id"
     t.index "book_id, COALESCE(source, ''), external_id", name: "index_journal_entries_on_external_id", unique: true
     t.index ["book_id", "date"], name: "index_journal_entries_on_book_id_and_date"
     t.index ["book_id"], name: "index_journal_entries_on_book_id"
+    t.index ["edited_by_id"], name: "index_journal_entries_on_edited_by_id"
     t.index ["id", "book_id"], name: "index_journal_entries_on_id_and_book_id", unique: true
+    t.index ["recorded_by_id"], name: "index_journal_entries_on_recorded_by_id"
     t.check_constraint "typeof(voided) = 'integer' AND voided IN (0, 1)", name: "voided_is_a_boolean"
   end
 
@@ -176,6 +178,8 @@ ActiveRecord::Schema[8.2].define(version: 2026_12_26_152000) do
   add_foreign_key "feed_entries", "books"
   add_foreign_key "feed_entries", "postings", column: ["posting_id", "account_id", "amount_cents"], primary_key: ["id", "account_id", "amount_cents"]
   add_foreign_key "journal_entries", "books"
+  add_foreign_key "journal_entries", "users", column: "edited_by_id"
+  add_foreign_key "journal_entries", "users", column: "recorded_by_id"
   add_foreign_key "oauth_access_grants", "oauth_applications", column: "application_id"
   add_foreign_key "oauth_access_grants", "users", column: "resource_owner_id"
   add_foreign_key "oauth_access_tokens", "oauth_applications", column: "application_id"

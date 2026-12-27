@@ -2,7 +2,7 @@
 
 An open-source, agent-native bookkeeping application. **Your books. Your data. Your agent.**
 
-So far it has a double-entry ledger, a place to keep what banks and other sources report, and a command line that lets an AI agent use both, match one to the other, and reconcile accounts with their statements. An assistant such as Claude or ChatGPT can also connect over the web to read the books.
+So far it has a double-entry ledger, a place to keep what banks and other sources report, and a command line that lets an AI agent use both, match one to the other, and reconcile accounts with their statements. An assistant such as Claude or ChatGPT can also connect over the web to read the books, and to record and correct journal entries if you let it.
 
 ## Setup
 
@@ -39,7 +39,9 @@ The reading commands open the database read-only. That needs a database in SQLit
 
 ### Where entries come from
 
-Each entry an agent posts keeps the `source` of the information, the source's own id for it (`external_id`), the original line as the source wrote it (`source_record`), who recorded it (`recorded_by`) and, where the source doesn't make it plain, the reasoning (`notes`). Except for `notes`, these can't be edited later. `recorded_by` is what the agent says about itself, not proof.
+Each entry an agent posts keeps the `source` of the information, the source's own id for it (`external_id`), the original line as the source wrote it (`source_record`), the user it was recorded for (`recorded_by`) and, where the source doesn't make it plain, the reasoning (`notes`). Except for `notes`, these can't be edited later.
+
+On the command line, `recorded_by` is the email address of one of this Holocron's users. Nobody signs in there, so it's what the agent says, not proof. An assistant connected over the web records as the user who signed in.
 
 ### Recording something twice
 
@@ -55,7 +57,7 @@ None of this catches a payment recorded with a different amount, or one that the
 A mistake is fixed in the entry that has it, so one purchase stays one entry. `edit` changes the date, description, notes or postings, and what the source reported stays as it was. An entry that shouldn't exist, such as a duplicate, is voided: it stays on record but counts for nothing, and can be brought back.
 
 - **Nobody overwrites an edit they haven't seen.** Each entry has a `version`, and an edit to an outdated one is refused.
-- **Earlier values aren't kept.** An entry shows who first recorded it, who edited it last and when. If the reason for a change matters, put it in the notes. A statement you've already given someone can change, with no record of what it said, so keep a copy.
+- **Earlier values aren't kept.** An entry keeps the user who first recorded it and the user who edited it last, and shows when that was. If the reason for a change matters, put it in the notes. A statement you've already given someone can change, with no record of what it said, so keep a copy.
 
 ### Feed entries
 
@@ -109,9 +111,14 @@ After that:
 
 ## Connecting an assistant
 
-Claude, ChatGPT and other assistants that use MCP can read your books over the web. They get the seven reading commands as tools: `books`, `accounts`, `entries`, `income_statement`, `balance_sheet`, `feed_entries` and `reconciliations`. The server offers nothing that changes a book.
+Claude, ChatGPT and other assistants that use MCP can work with your books over the web. An assistant asks for permission to read, to write, or both, and you approve it when it connects:
 
-**Every login can read every book.** There are no per-book permissions yet, so give a login only to someone you'd show all of them to.
+- **Read** gives it the seven reading commands as tools: `books`, `accounts`, `entries`, `income_statement`, `balance_sheet`, `feed_entries` and `reconciliations`.
+- **Write** gives it `post` and `edit`, which work as they do on the command line. The entry stores you as who recorded or edited it, and the assistant can't name anyone else.
+
+An assistant that asks for neither can only read. The other commands that change something, such as `import` and `reconcile`, are only on the command line.
+
+**Every login can read every book, and an assistant it lets write can change every book.** There are no per-book permissions yet, so give a login only to someone you'd trust with all of them.
 
 1. Start the server in production mode, at an `https` address the assistant's servers can reach. `HOLOCRON_URL` is that address:
 
@@ -131,7 +138,7 @@ Claude, ChatGPT and other assistants that use MCP can read your books over the w
    User.create!(email_address: "you@example.com", password: "a long password that's only for this")
    ```
 
-3. In the assistant, add a custom connector with the address `https://books.example.com/mcp`. It sends you to Holocron to sign in and approve, then it can read. Signing in at `https://books.example.com` shows the address again.
+3. In the assistant, add a custom connector with the address `https://books.example.com/mcp`. It sends you to Holocron to sign in and approve what it asked for. Signing in at `https://books.example.com` shows the address again.
 
 The console is also where you manage logins and connections:
 
@@ -143,6 +150,8 @@ user.access_grants.each(&:revoke)                 # Disconnect every assistant: 
 user.access_tokens.each(&:revoke)
 user.destroy                                      # Remove the login, with its sessions and connections
 ```
+
+A login that has recorded or edited a journal entry can't be removed, because the entry refers to it.
 
 An assistant stays connected until you disconnect it. Changing a password doesn't. Disconnecting takes both lines because an approval is good for ten minutes before the assistant turns it into tokens, so revoking tokens alone would miss one you had just given.
 
@@ -169,11 +178,11 @@ book.income_statement(Date.new(2026, 1, 1)..Date.new(2026, 12, 31)).net_income
 book.balance_sheet(Date.new(2026, 12, 31)).total_assets
 ```
 
-To correct an entry, say which version you're editing and who you are. Postings are the complete list, with ids for the ones you're keeping:
+To correct an entry, say which version you're editing and which user you are. Postings are the complete list, with ids for the ones you're keeping:
 
 ```ruby
 entry = book.journal_entries.last
-entry.edit(version: entry.lock_version, edited_by: "Sam", notes: "Counted again", postings: [
+entry.edit(version: entry.lock_version, edited_by: User.find_by!(email_address: "you@example.com"), notes: "Counted again", postings: [
   { id: entry.postings.first.id, amount_cents: 5_100_00 },
   { id: entry.postings.last.id,  amount_cents: -5_100_00 }
 ])
@@ -199,7 +208,7 @@ SQLite is Holocron's supported database, so your books are one file that you own
 
 **Change your books only through Holocron.** The database can't tell whether an entry balances, so another program could unbalance one without anything noticing. SQLite also checks foreign keys only when a connection turns them on. Rails does; other tools may not.
 
-The same file holds the logins: users with their password digests, browser sessions, and the assistants that have connected with their tokens, which are stored hashed. A copy of the file is a copy of those too. The tables are `users`, `sessions`, `oauth_applications`, `oauth_access_grants` and `oauth_access_tokens`, and no book refers to them.
+The same file holds the logins: users with their password digests, browser sessions, and the assistants that have connected with their tokens, which are stored hashed. A copy of the file is a copy of those too. The tables are `users`, `sessions`, `oauth_applications`, `oauth_access_grants` and `oauth_access_tokens`. Journal entries refer to `users` for who recorded and last edited them.
 
 Recording depends on SQLite letting one connection write at a time. `post` looks for similar entries and then saves. Rails takes the write lock before the check, so two agents can't both record the same transaction. `edit`, `import`, `match`, `unmatch` and `reconcile` work the same way. A database that allows several writers would need to lock the book first.
 

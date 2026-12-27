@@ -24,6 +24,28 @@ class McpControllerTest < ActionDispatch::IntegrationTest
     assert_response :unauthorized
   end
 
+  test "an assistant has only the tools its permissions give it" do
+    { "read" => McpTools::TOOLS["read"], "write" => McpTools::TOOLS["write"], "read write" => McpTools::TOOLS.values.flatten }.each do |scopes, tools|
+      mcp token(scopes:), "tools/list"
+
+      assert_equal tools.map(&:tool_name), response.parsed_body.dig("result", "tools").pluck("name")
+    end
+    assert_equal [ false ], response.parsed_body.dig("result", "tools").last(2).map { it.dig("annotations", "readOnlyHint") }.uniq
+  end
+
+  test "an assistant records an entry only with permission to write, as the user who gave it" do
+    entry = { book: "Studio", date: "2024-05-01", description: "Parking", notes: "Paid in cash",
+      postings: [ { account: "Hosting", debit: "12.50" }, { account: "Checking", credit: "12.50" } ] }
+
+    assert_no_difference -> { JournalEntry.count } do
+      mcp token(scopes: "read"), "tools/call", name: "post", arguments: entry
+    end
+
+    mcp token(scopes: "read write"), "tools/call", name: "post", arguments: entry
+    assert_equal false, response.parsed_body.dig("result", "isError")
+    assert_equal users(:owner), JournalEntry.last.recorded_by
+  end
+
   test "what an assistant asks is kept out of the logs" do
     log = logged { mcp token, "tools/call", name: "entries", arguments: { book: "Studio", search: "zebra" } }
 
@@ -47,8 +69,8 @@ class McpControllerTest < ActionDispatch::IntegrationTest
   end
 
   private
-    def token(resource: McpController::URL)
+    def token(resource: McpController::URL, scopes: "read")
       application = Doorkeeper::Application.create!(name: "Assistant", redirect_uri: "https://assistant.example/callback", confidential: false)
-      Doorkeeper::AccessToken.create!(application:, resource_owner_id: users(:owner).id, scopes: "read", resource:).plaintext_token
+      Doorkeeper::AccessToken.create!(application:, resource_owner_id: users(:owner).id, scopes:, resource:).plaintext_token
     end
 end

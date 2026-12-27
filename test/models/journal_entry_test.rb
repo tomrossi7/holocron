@@ -97,7 +97,7 @@ class JournalEntryTest < ActiveSupport::TestCase
   end
 
   test "an entry says who recorded it, and explains itself when it has no source record" do
-    assert_not recording(recorded_by: " ").valid?(:recording)
+    assert_not recording(recorded_by: nil).valid?(:recording)
     assert_not recording(source: nil).valid?(:recording)
     assert_not recording(source: nil, source_record: nil, external_id: "1", notes: "Annual depreciation").valid?(:recording)
     assert_not recording(source: nil, source_record: nil).valid?(:recording)
@@ -106,10 +106,10 @@ class JournalEntryTest < ActiveSupport::TestCase
 
   test "an edit changes only what it's given, and says who made it and when" do
     entry = record
-    travel_to(entry.created_at.next_day) { assert edit(entry, date: "2024-01-03", edited_by: "Grace") }
+    travel_to(entry.created_at.next_day) { assert edit(entry, date: "2024-01-03", edited_by: users(:bookkeeper)) }
 
     entry.reload
-    assert_equal [ Date.new(2024, 1, 3), "Hosting", "Test agent", "Grace" ], [ entry.date, *entry.values_at(:description, :recorded_by, :edited_by) ]
+    assert_equal [ Date.new(2024, 1, 3), "Hosting", users(:owner), users(:bookkeeper) ], [ entry.date, entry.description, entry.recorded_by, entry.edited_by ]
     assert_operator entry.updated_at, :>, entry.created_at
     assert_equal({ "Hosting" => 5_00, "Checking" => -5_00 }, amounts(entry))
   end
@@ -145,19 +145,19 @@ class JournalEntryTest < ActiveSupport::TestCase
 
       assert_raises(ActiveRecord::StaleObjectError) { edit(stale, version: 0, postings: amounts[7_00]) }
       assert_raises(ActiveRecord::StaleObjectError) { edit(stale, version: 0, voided: true) }
-      assert stale.edit(version: 1, edited_by: "Grace", notes: "Read the current version")
+      assert stale.edit(version: 1, edited_by: users(:owner), notes: "Read the current version")
       stale = JournalEntry.find(entry.id).tap { it.postings.load }
       assert edit(entry, postings: amounts[8_00])
-      assert_raises(ActiveRecord::StaleObjectError) { stale.update!(postings_attributes: amounts[9_00], edited_by: "Grace") }
+      assert_raises(ActiveRecord::StaleObjectError) { stale.update!(postings_attributes: amounts[9_00], edited_by: users(:owner)) }
       assert_equal 8_00, amounts(entry.reload)["Hosting"]
     end
   end
 
   test "a refused edit changes nothing and leaves nothing behind for the next" do
     entry = record
-    assert_not entry.edit(version: 0, edited_by: "Editor", description: "Refused", voided: true, postings: [ { id: entry.posting_ids.first, amount_cents: 9_00 } ])
+    assert_not entry.edit(version: 0, edited_by: users(:owner), description: "Refused", voided: true, postings: [ { id: entry.posting_ids.first, amount_cents: 9_00 } ])
     assert_match "balance", entry.errors.full_messages.to_sentence
-    assert_no_difference(-> { Posting.count }) { assert entry.update(edited_by: "Editor", notes: "Checked") }
+    assert_no_difference(-> { Posting.count }) { assert entry.update(edited_by: users(:owner), notes: "Checked") }
 
     entry.reload
     assert_equal [ "Hosting", "Checked", false, 1 ], entry.values_at(:description, :notes, :voided, :lock_version)
@@ -180,17 +180,17 @@ class JournalEntryTest < ActiveSupport::TestCase
   test "every edit says who made it, however it's saved" do
     entry = record
     assert_not entry.update(description: "Unnamed")
-    assert entry.update(description: "First", edited_by: "Grace")
+    assert entry.update(description: "First", edited_by: users(:owner))
 
     assert_not entry.update(description: "Second")
-    assert_not JournalEntry.find(entry.id).update(description: "Second", edited_by: " ")
-    assert entry.reload.update(description: "Second", edited_by: "Grace")
+    assert_not JournalEntry.find(entry.id).update(description: "Second", edited_by: nil)
+    assert entry.reload.update(description: "Second", edited_by: users(:owner))
   end
 
   test "where an entry came from can't be edited" do
     entry = record(external_id: "1")
 
-    { source: "Bayside", external_id: "2", source_record: "Other", recorded_by: "Grace", created_at: 1.year.ago }.each do |name, value|
+    { source: "Bayside", external_id: "2", source_record: "Other", recorded_by: users(:bookkeeper), created_at: 1.year.ago }.each do |name, value|
       assert_raises(ActiveRecord::ReadonlyAttributeError) { edit(entry, name => value) }
     end
   end
@@ -253,7 +253,7 @@ class JournalEntryTest < ActiveSupport::TestCase
   end
 
   test "a new entry has no editor, and an edit can't remove the only explanation" do
-    assert_not recording(edited_by: "Editor").valid?
+    assert_not recording(edited_by: users(:owner)).valid?
 
     entry = record(source: nil, source_record: nil, notes: "Annual depreciation")
     assert_not edit(entry, notes: "")
@@ -268,6 +268,6 @@ class JournalEntryTest < ActiveSupport::TestCase
 
     def recording(amounts: { hosting: 5_00, checking: -5_00 }, **attributes)
       books(:studio).journal_entries.new(date: "2024-01-01", description: "Hosting", source: "First Harbor", source_record: "HOST CO -5.00",
-        recorded_by: "Test agent", postings_attributes: amounts.map { |name, amount_cents| { account: accounts(name), amount_cents: } }, **attributes)
+        recorded_by: users(:owner), postings_attributes: amounts.map { |name, amount_cents| { account: accounts(name), amount_cents: } }, **attributes)
     end
 end
