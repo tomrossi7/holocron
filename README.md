@@ -1,54 +1,62 @@
 # Holocron
 
-An open-source, agent-native bookkeeping application. **Your books. Your data. Your agent.**
+**Free, open-source bookkeeping for the age of AI.**
 
-Holocron is a double-entry ledger that you use through your own AI assistant. Connect Claude, ChatGPT or another assistant that uses MCP, then ask about your finances or tell it what to record. The assistant brings the judgment. Holocron keeps the accounting rules.
+How little bookkeeping software do we actually need?
+
+The bookkeeping software I've used is expensive, complicated and does far more than I need. I started wondering what I'd build today, knowing that everyone has access to an intelligent assistant.
+
+Holocron is my attempt to find out. It's a double-entry ledger with no bookkeeping screens. You connect your own assistant, then ask about your finances or tell it what to record. The assistant brings the judgment. Holocron keeps the accounting rules.
+
+I've spent nearly 30 years building software businesses. This isn't one. I'm building Holocron to use personally and across my businesses, and sharing it freely. No subscriptions, no premium features, no plan to make money from it. You may pay for your assistant or hosting, but Holocron is free forever.
 
 **Holocron is experimental.** Anything can change or be removed, including the database, and there may be no way to upgrade. Don't make it the only place you keep your books.
 
 ## The manifesto
 
-### Bookkeeping can be simpler.
+Accounting's fundamental principles are remarkably simple. The software we've built around it has become remarkably complicated.
 
-Accounting has been around for centuries. Its fundamental principles are remarkably simple. The software we've built around it has become remarkably complicated.
+We believe intelligent assistants let us start again from first principles.
 
-We believe intelligent agents give us an opportunity to rethink bookkeeping from first principles.
+### 1. Stay small.
 
-What would we build today if we assumed everyone had access to an intelligent assistant?
+How little software do we actually need? Intelligent agents change the answer.
 
-Holocron is our attempt to answer that question.
+Before adding a feature, ask whether an agent could accomplish the same thing with the capabilities Holocron already provides.
 
-### 1. Make bookkeeping effortless.
+Every feature has a permanent cost. Let real experience justify complexity.
+
+### 2. Take the work out of bookkeeping.
 
 People want to understand their finances. Few want to spend their time keeping books.
 
 An intelligent agent should be able to do most of the work, ask thoughtful questions when necessary and explain what it has done.
 
-### 2. Bring your own intelligence.
+### 3. Bring your own intelligence.
 
 Choose the agent you trust. Let it understand your circumstances, learn your preferences, investigate transactions and exercise judgment.
 
 Holocron should work exceptionally well with any of them.
 
-### 3. Trust the math.
+### 4. Trust the math.
 
 Agents exercise judgment. Holocron enforces the rules.
 
 Entries must balance. Money must be exact. Financial statements must faithfully represent the ledger. These guarantees should hold regardless of who or what is keeping the books.
 
-### 4. Be forgiving.
+### 5. Be forgiving.
 
 People make mistakes. Agents will too.
 
 Mistakes should be easy to identify, understand and correct. The difficulty of an operation should be proportional to the consequences of getting it wrong.
 
-### 5. Preserve the evidence.
+### 6. Preserve the evidence.
 
 We should be able to understand what happened, where the information came from and why it was recorded the way it was.
 
 An agent should be able to pick up where another left off.
 
-### 6. Accounting is accounting.
+### 7. Accounting is accounting.
 
 A household, a small business and a larger company share the same accounting fundamentals.
 
@@ -56,17 +64,13 @@ Use established accounting concepts and terminology throughout the domain. Let a
 
 Nobody should need to learn accounting to use Holocron.
 
-### 7. Stay small.
+### 8. Keep it free and open.
 
-Intelligent agents change how much software we need to build.
+Holocron is free forever. No subscriptions, premium features or artificial limits.
 
-Before adding a feature, ask whether an agent could accomplish the same thing with the capabilities Holocron already provides.
+We're building useful software without building a company around it. Decisions should serve the people using it, because there's nothing to sell them.
 
-Every feature has a permanent cost. Let real experience justify complexity.
-
-### 8. Keep it open.
-
-Your books belong to you. You should be free to inspect the software, choose your tools, run it yourself and take your financial history wherever you go.
+Your books belong to you. Inspect the software, choose your tools, run it yourself and take your financial history wherever you go.
 
 ## Setup
 
@@ -111,7 +115,7 @@ Don't put a development server on the internet: its error pages show code and se
 
 ## Connecting your assistant
 
-Add a custom connector with your address followed by `/mcp`, such as `https://books.example.com/mcp`. It sends you to Holocron to sign in and approve what it asked for:
+Holocron works with assistants that support MCP. Add a custom connector with your address followed by `/mcp`, such as `https://books.example.com/mcp`. It sends you to Holocron to sign in and approve what it asked for:
 
 - **Read** lets it see books, accounts, journal entries, income statements, balance sheets, feed entries and reconciliations.
 - **Write** lets it record journal entries, and correct or void them. Each entry keeps the user who recorded it and the one who edited it last.
