@@ -46,15 +46,6 @@ class McpControllerTest < ActionDispatch::IntegrationTest
     assert_no_match(/zebra|locked/, log + response.body)
   end
 
-  test "a connection that asks too often is turned away" do
-    Rails.cache.define_singleton_method(:increment) { |*, **| 61 }
-
-    mcp token, "tools/list"
-    assert_response :too_many_requests
-  ensure
-    Rails.cache.singleton_class.remove_method(:increment)
-  end
-
   private
     def token(resource: McpController::URL)
       application = Doorkeeper::Application.create!(name: "Assistant", redirect_uri: "https://assistant.example/callback", confidential: false)

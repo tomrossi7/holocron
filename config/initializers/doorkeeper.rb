@@ -1,10 +1,8 @@
-# OAuth for the MCP server at /mcp. Options not named here keep Doorkeeper's defaults.
 Doorkeeper.configure do
   # ApplicationController sends anyone who isn't signed in to the sign-in page, and back afterwards.
   base_controller "ApplicationController"
   resource_owner_authenticator { Current.user }
 
-  # Assistants are public clients: an authorization code with PKCE, then refresh tokens to stay connected.
   grant_flows %w[ authorization_code ]
   force_pkce
   pkce_code_challenge_methods %w[ S256 ]
@@ -27,7 +25,6 @@ Doorkeeper.configure do
   # http://localhost on a port it picks (RFC 8252). That address never leaves the computer.
   allow_http_loopback_redirect_uris true
 
-  # Every token is issued for the MCP server and nothing else (RFC 8707).
   resource_indicator_validator ->(resources, _client) { resources == [ McpController::URL ] }
   require_resource_indicator true
 end

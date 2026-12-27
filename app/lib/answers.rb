@@ -1,5 +1,4 @@
-# What Holocron tells an agent about the books, as data ready for JSON. Every interface answers with
-# these, so each answer has one shape. A book is only ever found among the books given.
+# Every interface answers with these, so each answer has one shape. A book is only ever found among the books given.
 class Answers
   class Error < StandardError
     attr_reader :details

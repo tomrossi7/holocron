@@ -25,7 +25,6 @@ module ActiveSupport
       assert_match message, error.message
     end
 
-    # Has a class build this stand-in for as long as the block runs.
     def with_new(klass, stand_in)
       klass.define_singleton_method(:new) { |*, **| stand_in }
       yield
@@ -36,7 +35,6 @@ module ActiveSupport
 end
 
 class ActionDispatch::IntegrationTest
-  # Requests may only name the address Holocron is configured with.
   setup { host! URI(Rails.configuration.x.url).authority }
 
   def logged

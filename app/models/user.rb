@@ -1,4 +1,3 @@
-# Someone who can sign in. Every user can read every book.
 class User < ApplicationRecord
   has_secure_password
   has_many :sessions, dependent: :destroy

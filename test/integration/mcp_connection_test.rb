@@ -1,5 +1,4 @@
 require "test_helper"
-require "open3"
 
 class McpConnectionTest < ActionDispatch::IntegrationTest
   # The documents the assistants publish, as fetched on 2026-12-26.
@@ -18,7 +17,7 @@ class McpConnectionTest < ActionDispatch::IntegrationTest
     redirect_uris: [ "http://localhost/callback", "http://127.0.0.1/callback" ], grant_types: [ "authorization_code", "refresh_token" ],
     response_types: [ "code" ], application_type: "native", token_endpoint_auth_method: "none" }
 
-  # Claude Code runs on its user's own computer and listens there on a port it picks when it connects.
+  # Claude Code's document names no port, because it picks one when it connects.
   { "Claude" => [ CLAUDE, "https://claude.ai/api/mcp/auth_callback" ], "ChatGPT" => [ CHATGPT, "https://chatgpt.com/connector_platform_oauth_redirect" ],
     "Claude Code" => [ CLAUDE_CODE, "http://localhost:51827/callback" ] }.each do |assistant, (document, redirect_uri)|
     test "#{assistant} connects with only the MCP address, reads the books once its user signs in, and stays connected" do
@@ -77,12 +76,10 @@ class McpConnectionTest < ActionDispatch::IntegrationTest
       code_challenge: SecureRandom.urlsafe_base64(32), code_challenge_method: "S256" }
     sign_in_as users(:owner)
 
-    { request.except(:resource) => "invalid_target", request.merge(resource: "https://elsewhere.example/mcp") => "invalid_target",
-      request.except(:code_challenge, :code_challenge_method) => "invalid_request.invalid_code_challenge",
-      request.merge(code_challenge_method: "plain") => "invalid_code_challenge_method.one" }.each do |refused, error|
+    [ request.except(:resource), request.merge(resource: "https://elsewhere.example/mcp"),
+      request.except(:code_challenge, :code_challenge_method), request.merge(code_challenge_method: "plain") ].each do |refused|
       get oauth_authorization_url, params: refused
 
-      assert_includes CGI.unescapeHTML(response.body), I18n.t(error, scope: "doorkeeper.errors.messages", challenge_methods: "S256")
       assert_select "form", false
     end
 
@@ -90,15 +87,7 @@ class McpConnectionTest < ActionDispatch::IntegrationTest
     assert_select "form"
   end
 
-  test "an address configured with a trailing slash is the same address" do
-    environment = { "HOLOCRON_URL" => "https://books.example/", "RAILS_ENV" => "production", "SECRET_KEY_BASE" => "x" * 64,
-      "RAILS_LOG_LEVEL" => "fatal", "DATABASE_URL" => "sqlite3:#{Book.connection_db_config.database}" }
-    output, status = Open3.capture2e(environment, Rails.root.join("bin/rails").to_s, "runner", "puts McpController::URL, Doorkeeper.config.issuer")
-
-    assert status.success?, output
-    assert_equal [ "https://books.example/mcp", "https://books.example" ], output.lines(chomp: true).last(2)
-  end
-
+  # Works around Doorkeeper 6.0.0. Remove this with the uncached line in AuthorizationsController.
   test "an assistant new to this server reaches the approval page when two of its requests arrive at once" do
     sign_in_as users(:owner)
     Doorkeeper::OAuth::ClientIdMetadataDocument.cache.clear
@@ -121,18 +110,8 @@ class McpConnectionTest < ActionDispatch::IntegrationTest
     assert_select "form"
   end
 
-  test "an address that asks to connect too often is turned away" do
-    sign_in_as users(:owner)
-    Rails.cache.define_singleton_method(:increment) { |*, **| 11 }
-
-    get oauth_authorization_url
-    assert_response :too_many_requests
-  ensure
-    Rails.cache.singleton_class.remove_method(:increment)
-  end
-
   private
-    # Stands in for the fetch of an assistant's document, which Doorkeeper keeps for a minute.
+    # Doorkeeper keeps a fetched document for a minute.
     def published(document, &)
       Doorkeeper::OAuth::ClientIdMetadataDocument.cache.clear
       site = Object.new

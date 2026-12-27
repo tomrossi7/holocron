@@ -1,4 +1,3 @@
-# The MCP server: one address where a connected assistant lists the read tools and calls them.
 class McpController < ActionController::API
   URL = "#{Rails.configuration.x.url}/mcp"
   METADATA_URL = "#{Rails.configuration.x.url}/.well-known/oauth-protected-resource/mcp"
@@ -13,7 +12,6 @@ class McpController < ActionController::API
   end)
 
   before_action :authenticate, only: :handle
-  rate_limit to: 60, within: 1.minute, by: -> { doorkeeper_token.id }, only: :handle
   # Queries can hold private financial details, so they aren't logged, as in bin/holocron.
   around_action(only: :handle) { |_controller, action| ActiveRecord::Base.logger.silence(&action) }
 
@@ -28,7 +26,6 @@ class McpController < ActionController::API
     render body: body.first, status:
   end
 
-  # Where an MCP client learns which server signs people in (RFC 9728).
   def protected_resource
     render json: { resource: URL, authorization_servers: [ Rails.configuration.x.url ],
       scopes_supported: Doorkeeper.config.scopes.to_a, bearer_methods_supported: [ "header" ] }
@@ -38,7 +35,6 @@ class McpController < ActionController::API
     # Every login reads every book. The tools find a book only among these, so memberships narrow them here.
     def books = Book.all
 
-    # A token counts only if it was issued for this address.
     def authenticate
       return if doorkeeper_token&.acceptable?(:read) && doorkeeper_token.resource == URL
 
