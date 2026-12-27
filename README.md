@@ -30,6 +30,10 @@ Every feature has a permanent cost. Let real experience justify complexity.
 
 People want to understand their finances. Few want to spend their time keeping books.
 
+We shouldn't require someone to understand double-entry accounting to benefit from it.
+
+That's one reason Holocron is for personal bookkeeping, too. If you buy groceries on credit, paying the card bill should reduce what you owe without counting the groceries twice.
+
 An intelligent agent should be able to do most of the work, ask thoughtful questions when necessary and explain what it has done.
 
 ### 3. Bring your own intelligence.
@@ -43,6 +47,8 @@ Holocron should work exceptionally well with any of them.
 Agents exercise judgment. Holocron enforces the rules.
 
 Entries must balance. Money must be exact. Financial statements must faithfully represent the ledger. These guarantees should hold regardless of who or what is keeping the books.
+
+Holocron should have strong opinions about what makes bookkeeping valid and very few about how it gets done.
 
 ### 5. Be forgiving.
 
@@ -61,8 +67,6 @@ An agent should be able to pick up where another left off.
 A household, a small business and a larger company share the same accounting fundamentals.
 
 Use established accounting concepts and terminology throughout the domain. Let agents and interfaces translate those concepts into language familiar to the people using them.
-
-Nobody should need to learn accounting to use Holocron.
 
 ### 8. Keep it free and open.
 
