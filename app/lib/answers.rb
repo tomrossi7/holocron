@@ -1,4 +1,4 @@
-# Every interface reads and writes through these, so each answer has one shape. A book is only ever found among the books given.
+# Every tool reads and writes through these, so each answer has one shape. A book is only ever found among the books given.
 class Answers
   class Error < StandardError
     attr_reader :details
@@ -9,13 +9,8 @@ class Answers
     end
   end
 
-  ENTRY_TEXT = %i[ description notes source external_id source_record ]
-  EDIT_TEXT = %i[ description notes ]
-  POSTING_FIELDS = %i[ account_id debit credit description ]
-
-  # option says how the interface writes an option's name in a message, such as --account-id.
-  def initialize(books, option: :to_s.to_proc)
-    @books, @option = books, option
+  def initialize(books)
+    @books = books
   end
 
   def books
@@ -42,9 +37,9 @@ class Answers
     entries = entries.where(date: from..to) if from || to
     entries = entries.search(search) if search
 
-    raise Error.new("Give either #{option(:unreconciled)} or #{option(:reconciliation_id)}, not both") if unreconciled && reconciliation_id
-    raise Error.new("entries #{option(:unmatched)} needs #{option(:account_id)}, because most accounts have no feed") if unmatched && !account_id && !reconciliation_id
-    raise Error.new("entries #{option(:unreconciled)} needs #{option(:account_id)}, because most accounts have no statements") if unreconciled && !account_id
+    raise Error.new("Give either unreconciled or reconciliation_id, not both") if unreconciled && reconciliation_id
+    raise Error.new("unmatched needs account_id, because most accounts have no feed") if unmatched && !account_id && !reconciliation_id
+    raise Error.new("unreconciled needs account_id, because most accounts have no statements") if unreconciled && !account_id
 
     reconciliation = find_reconciliation(book, reconciliation_id, account_id:) if reconciliation_id
     if account_id || reconciliation
@@ -117,13 +112,10 @@ class Answers
     end
   end
 
-  # The fields are as JSON gives them, except the date. The transaction takes SQLite's write lock before the
+  # The transaction takes SQLite's write lock before the
   # entry is compared with those already recorded, so two requests can't both record one transaction.
   def post(book_id:, user:, **fields)
     book = find_book(book_id)
-    object(fields, "the entry", [ :date, *ENTRY_TEXT, :postings, :distinct_from ])
-    ENTRY_TEXT.each { text(it, fields[it]) }
-    raise Error.new("postings must be a list") unless fields[:postings].is_a?(Array)
 
     entry = book.journal_entries.new(**fields.except(:postings), recorded_by: user, distinct_from: ids(fields[:distinct_from]),
       postings_attributes: fields[:postings].map { posting_attributes(book, it) })
@@ -137,11 +129,8 @@ class Answers
   # The transaction takes SQLite's write lock first, so a refusal shows what the edit ran into.
   def edit(book_id:, user:, **changes)
     book = find_book(book_id)
-    object(changes, "the edit", [ :id, :version, :date, *EDIT_TEXT, :postings, :voided ])
-    EDIT_TEXT.each { text(it, changes[it]) }
     id, version = changes.delete(:id), changes.delete(:version)
     raise Error.new("id and version must be whole numbers, as entries shows them") unless [ id, version ].all?(Integer)
-    raise Error.new("voided must be true or false") unless changes.fetch(:voided, false).in?([ true, false ])
     raise Error.new("Say what to change: date, description, notes, postings or voided") if changes.empty?
     changes[:postings] = edited_postings(book, changes[:postings]) if changes.key?(:postings)
 
@@ -158,91 +147,81 @@ class Answers
     end
   end
 
-  def find_book(id) = @books.find_by(id:) || raise(Error.new("No book has the id #{id}. books lists them"))
-
-  def find_account(book, id)
-    raise Error.new("account_id must be a whole number, as accounts shows it") unless id.is_a?(Integer)
-
-    book.accounts.find_by(id:) || raise(Error.new("No account in this book has the id #{id}. accounts lists them"))
-  end
-
-  def find_reconciliation(book, id, account_id: nil)
-    reconciliation = book.reconciliations.find_by(id:) || raise(Error.new("No reconciliation in this book has the id #{id}"))
-    return reconciliation if account_id.nil? || account_id == reconciliation.account_id
-
-    raise Error.new("Reconciliation #{id} is for account #{reconciliation.account_id}, #{reconciliation.account.name}")
-  end
-
-  def account_others_report_on(book, id)
-    account = find_account(book, id)
-    return account if account.externally_reported?
-
-    raise Error.new("Account must be an asset or a liability, because that's what sources report on",
-      accounts: book.accounts.externally_reported.order(:name).map { reference(it) })
-  end
-
-  def respond(book, **response)
-    { book: { **reference(book), last_entry: book.journal_entries.posted.maximum(:date) }, currency: "USD", **response }
-  end
-
-  def entry(entry)
-    { id: entry.id, version: entry.lock_version, voided: (true if entry.voided?), date: entry.date, description: entry.description, notes: entry.notes,
-      **entry.slice(:source, :external_id, :source_record).symbolize_keys, edited_at: (entry.updated_at if entry.edited_by_id),
-      postings: entry.postings.sort_by(&:id).map { posting(it) } }.compact
-  end
-
-  def feed_entry(entry, metadata: false)
-    { id: entry.id, account_id: entry.account_id, account: entry.account.name, date: entry.date, description: entry.description,
-      (entry.amount_cents.positive? ? :money_in : :money_out) => money(entry.amount_cents.abs),
-      source: entry.source, external_id: entry.external_id, import_id: entry.import_id,
-      posting_id: entry.posting_id, entry_id: entry.posting&.journal_entry_id, metadata: (entry.metadata if metadata) }.compact
-  end
-
-  def reconciliation(reconciliation)
-    accepted = reconciliation.accepted_balance
-    { id: reconciliation.id, version: reconciliation.lock_version, account_id: reconciliation.account_id, account: reconciliation.account.name, date: reconciliation.date, reported_balance: money(reconciliation.reported_balance_cents),
-      source: reconciliation.source, recorded_by: reconciliation.recorded_by, recorded_at: reconciliation.created_at,
-      changed_at: (reconciliation.updated_at if reconciliation.updated_at != reconciliation.created_at),
-      postings: reconciliation.postings.count, accepted_balance: money(accepted), difference: money(reconciliation.difference(accepted:)),
-      book_balance: money(reconciliation.account.balance(reconciliation.date)),
-      outstanding: { postings: reconciliation.outstanding.count, total: money(reconciliation.outstanding_balance) } }.compact
-  end
-
-  def reference(record) = { id: record.id, name: record.name }
-
-  def money(cents) = format("%.2f", cents / 100r)
-
-  def cents(amount, **details)
-    cents = amount[/\A\d{1,13}\.\d\d\z/]&.delete(".")&.to_i if amount.is_a?(String)
-    raise Error.new("Amounts are positive text with two decimals, such as \"1250.00\"", **details) unless cents&.positive?
-
-    cents
-  end
-
-  def ids(value)
-    return Array(value) if value.nil? || (value.is_a?(Array) && value.all?(Integer))
-
-    raise Error.new("distinct_from must be a list of entry ids")
-  end
-
-  def text(name, value)
-    return value if value.nil? || (value.is_a?(String) && value.exclude?("\0"))
-
-    raise Error.new("#{name.to_s.upcase_first} must be text, without null characters")
-  end
-
-  def object(value, name, fields = nil)
-    raise Error.new("Expected #{name} to be a JSON object") unless value.is_a?(Hash)
-    raise Error.new("Unknown field in #{name}: #{(value.keys - fields).first}", fields:) if fields && (value.keys - fields).any?
-
-    value
-  end
-
   private
-    def option(name) = @option.call(name)
+    def find_book(id) = @books.find_by(id:) || raise(Error.new("No book has the id #{id}. books lists them"))
+
+    def find_account(book, id)
+      raise Error.new("account_id must be a whole number, as accounts shows it") unless id.is_a?(Integer)
+
+      book.accounts.find_by(id:) || raise(Error.new("No account in this book has the id #{id}. accounts lists them"))
+    end
+
+    def find_reconciliation(book, id, account_id: nil)
+      reconciliation = book.reconciliations.find_by(id:) || raise(Error.new("No reconciliation in this book has the id #{id}"))
+      return reconciliation if account_id.nil? || account_id == reconciliation.account_id
+
+      raise Error.new("Reconciliation #{id} is for account #{reconciliation.account_id}, #{reconciliation.account.name}")
+    end
+
+    def account_others_report_on(book, id)
+      account = find_account(book, id)
+      return account if account.externally_reported?
+
+      raise Error.new("Account must be an asset or a liability, because that's what sources report on",
+        accounts: book.accounts.externally_reported.order(:name).map { reference(it) })
+    end
+
+    def respond(book, **response)
+      { book: { **reference(book), last_entry: book.journal_entries.posted.maximum(:date) }, currency: "USD", **response }
+    end
+
+    def entry(entry)
+      { id: entry.id, version: entry.lock_version, voided: (true if entry.voided?), date: entry.date, description: entry.description, notes: entry.notes,
+        **entry.slice(:source, :external_id, :source_record).symbolize_keys, edited_at: (entry.updated_at if entry.edited_by_id),
+        postings: entry.postings.sort_by(&:id).map { posting(it) } }.compact
+    end
+
+    def feed_entry(entry, metadata: false)
+      { id: entry.id, account_id: entry.account_id, account: entry.account.name, date: entry.date, description: entry.description,
+        (entry.amount_cents.positive? ? :money_in : :money_out) => money(entry.amount_cents.abs),
+        source: entry.source, external_id: entry.external_id, import_id: entry.import_id,
+        posting_id: entry.posting_id, entry_id: entry.posting&.journal_entry_id, metadata: (entry.metadata if metadata) }.compact
+    end
+
+    def reconciliation(reconciliation)
+      accepted = reconciliation.accepted_balance
+      { id: reconciliation.id, version: reconciliation.lock_version, account_id: reconciliation.account_id, account: reconciliation.account.name, date: reconciliation.date, reported_balance: money(reconciliation.reported_balance_cents),
+        source: reconciliation.source, recorded_by: reconciliation.recorded_by, recorded_at: reconciliation.created_at,
+        changed_at: (reconciliation.updated_at if reconciliation.updated_at != reconciliation.created_at),
+        postings: reconciliation.postings.count, accepted_balance: money(accepted), difference: money(reconciliation.difference(accepted:)),
+        book_balance: money(reconciliation.account.balance(reconciliation.date)),
+        outstanding: { postings: reconciliation.outstanding.count, total: money(reconciliation.outstanding_balance) } }.compact
+    end
+
+    def reference(record) = { id: record.id, name: record.name }
+
+    def money(cents) = format("%.2f", cents / 100r)
+
+    def cents(amount, **details)
+      cents = amount[/\A\d{1,13}\.\d\d\z/]&.delete(".")&.to_i if amount.is_a?(String)
+      raise Error.new("Amounts are positive text with two decimals, such as \"1250.00\"", **details) unless cents&.positive?
+
+      cents
+    end
+
+    def ids(value)
+      return Array(value) if value.nil? || (value.is_a?(Array) && value.all?(Integer))
+
+      raise Error.new("distinct_from must be a list of entry ids")
+    end
+
+    def text(name, value)
+      return value if value.nil? || (value.is_a?(String) && value.exclude?("\0"))
+
+      raise Error.new("#{name.to_s.upcase_first} must be text, without null characters")
+    end
 
     def posting_attributes(book, fields)
-      object(fields, "a posting", POSTING_FIELDS)
       raise Error.new("Each posting needs either a debit or a credit", posting: fields) unless fields.key?(:debit) ^ fields.key?(:credit)
 
       { account: find_account(book, fields[:account_id]), **fields.slice(:description).each_value { text("a posting's description", it) },
@@ -250,10 +229,8 @@ class Answers
     end
 
     def edited_postings(book, postings)
-      raise Error.new("postings must be a list") unless postings.is_a?(Array)
-
       postings.map { |fields|
-        attributes = posting_attributes(book, object(fields, "a posting", [ :id, *POSTING_FIELDS ]).except(:id))
+        attributes = posting_attributes(book, fields.except(:id))
         next attributes if fields[:id].nil?
         raise Error.new("A posting's id must be a whole number, as entries shows it", posting: fields) unless fields[:id].is_a?(Integer)
 

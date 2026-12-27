@@ -40,7 +40,7 @@ module McpTools
 
   def self.respond(answer, error: false) = MCP::Tool::Response.new([ { type: "text", text: answer.to_json } ], error:)
 
-  # SQLite reads a null character as the end of a statement. A command line can't be given one, but JSON can.
+  # SQLite reads a null character as the end of a statement. JSON can hold one.
   def self.options(given, properties)
     given.each { |name, value| raise Answers::Error.new("#{name} can't contain a null character") if value.try(:include?, "\0") }
     options = given.to_h { |name, value| [ name, properties.dig(name, :format) == "date" ? date(name, value) : value ] }

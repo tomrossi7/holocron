@@ -38,7 +38,7 @@ Departures from Rails conventions need a compelling, demonstrated reason. When p
 - Use what Rails provides before adding a gem, a layer or an abstraction. Add one only for a problem you can demonstrate.
 - Use standard accounting terms: book, account, journal entry, posting, income statement, balance sheet. A balance is where an account stands on a date. Activity is its change over a period.
 - Money is integer cents. Never use floating point.
-- Accounting rules and calculations belong in the models. `bin/holocron` only presents them, and later interfaces should use the same models.
+- Accounting rules and calculations belong in the models. The MCP tools only present them, and later interfaces should use the same models.
 - Before changing a table, read [Database requirements](README.md#database-requirements).
 - When you change a protection, check that a test fails without it.
 

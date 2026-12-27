@@ -168,25 +168,13 @@ And what it doesn't do:
 
 ## Bank records and reconciling
 
-Holocron can also keep what your bank reported and compare it with your books. An assistant can read all of this over MCP, but for now only the command line can change it.
+Holocron can also keep what your bank reported and compare it with your books. An assistant can read all of this over MCP, but for now it can't add to it or change it.
 
 - **A feed entry** is a transaction as a bank or other source reported it. It never affects balances or statements.
 - **A match** says that a feed entry and a posting, one line of a journal entry, are the same activity. They must have the same account and amount.
 - **A reconciliation** records a statement's balance and which postings had cleared by then. A difference of zero means the account is reconciled. That isn't proof, because two mistakes can cancel out.
 
 A matched or reconciled posting keeps its account and amount, and its entry can't be voided, until it's unmatched or detached. Reconciling doesn't lock a period: other changes to the books can still alter its difference.
-
-## The command line
-
-`bin/holocron` is an experimental interface for agents that run on the same computer as the books, and it may not stay. `bin/holocron --help` explains it. Run it with the settings from [Setup](#setup), or it opens the development database instead.
-
-It doesn't sign anyone in, so anyone who can run it can read and change every book. To allow only reading, set `HOLOCRON_READ_ONLY=1` where the agent can't unset it, and don't let the agent run other programs.
-
-To undo a mistaken import of feed entries, use the `import_id` that `feed-entries` shows. Any matches go with it, and the postings stay:
-
-```sh
-bin/rails runner 'puts FeedEntry.where(import_id: "IMPORT_ID").delete_all'
-```
 
 ## Database requirements
 

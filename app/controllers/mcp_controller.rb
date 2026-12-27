@@ -12,7 +12,7 @@ class McpController < ActionController::API
   end)
 
   before_action :authenticate, only: :handle
-  # Queries can hold private financial details, so they aren't logged, as in bin/holocron.
+  # Queries can hold private financial details, so they aren't logged.
   around_action(only: :handle) { |_controller, action| ActiveRecord::Base.logger.silence(&action) }
 
   def handle
