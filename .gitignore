@@ -37,6 +37,5 @@
 # Working plans, which can describe private records.
 /.ai/private/
 
-# Accounting exports belong outside the repository; only invented ones are tracked.
+# Accounting exports belong outside the repository.
 *.csv
-!/test/fixtures/files/**/*.csv

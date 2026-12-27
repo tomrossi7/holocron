@@ -27,7 +27,7 @@ class Answers
 
     respond book, as_of:, accounts: book.accounts.in_order_of(:kind, Account.kinds.keys).order(:name).map { |account|
       balance = money(balances.fetch(account, 0)) unless account.revenue? || account.expense?
-      { **reference(account), kind: account.kind, category: account.category, balance: }.compact
+      { **reference(account), kind: account.kind, balance: }.compact
     }
   end
 

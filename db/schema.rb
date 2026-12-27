@@ -10,12 +10,11 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.2].define(version: 2026_12_27_120000) do
+ActiveRecord::Schema[8.2].define(version: 2026_12_27_205654) do
   create_table "accounts", force: :cascade do |t|
     t.integer "book_id", null: false
     t.string "name", null: false
     t.string "kind", null: false
-    t.string "category"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["book_id", "name"], name: "index_accounts_on_book_id_and_name", unique: true

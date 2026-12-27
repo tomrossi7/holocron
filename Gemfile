@@ -16,8 +16,6 @@ group :development, :test do
   gem "debug", platforms: %i[ mri windows ], require: "debug/prelude"
 end
 
-# Wave imports; no longer part of Ruby's default gems
-gem "csv"
 
 # Sign-in, and the OAuth and MCP servers that let an assistant use the books
 gem "bcrypt", "~> 3.1"

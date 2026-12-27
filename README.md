@@ -222,32 +222,6 @@ entry.edit(version: entry.lock_version, edited_by: user, notes: "Counted again",
 ])
 ```
 
-### Checking it against Wave
-
-`bin/rails test` includes an invented example. To check your own books, keep the exports **outside this repository**, with one folder per book:
-
-1. In Wave, choose Settings > Data Export > "Export all transactions as CSV". Unzip the emailed file into `data-export/`.
-2. Under Reports, open the report you want, choose Details for a P&L or balance sheet, then Export > CSV. Name the files:
-   - `profit-and-loss-detail_2025-01-01_2025-12-31.csv`
-   - `balance-sheet-detail_2025-12-31.csv`
-   - `trial-balance_2025-12-31.csv`
-3. Import and compare, using a new book for each Wave business:
-
-```sh
-bin/rails "wave:import[My books,/path/to/exports/my-books/data-export/accounting.csv]"
-bin/rails "wave:reconcile[My books,/path/to/exports/my-books]"
-```
-
-Importing again skips transactions already imported from Wave. It doesn't recognize ones recorded another way, pick up later edits made to them in Wave, or undo edits made in Holocron.
-
-The comparison doesn't split out cost of goods sold, or current and long-term liabilities. A book that uses them shows differences on Wave's lines for them, and on "Gross Profit" and "Total Operating Expenses" if it has cost of goods sold.
-
-To compare every folder as a test, point `HOLOCRON_WAVE_EXPORTS` at the folder that holds them:
-
-```sh
-HOLOCRON_WAVE_EXPORTS=/path/to/exports bin/rails test test/lib/private_wave_books_test.rb
-```
-
 ## License
 
 [MIT](LICENSE)
