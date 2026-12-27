@@ -132,6 +132,7 @@ module McpTools
 
     tool("reconciliations", "Reconciliations", "Each statement balance recorded for an account, what was accepted as cleared by then, and the difference, oldest first. " \
       "difference is the reported balance less everything accepted by that date, including in earlier reconciliations, and 0.00 means it's reconciled. " \
+      "That says the balances agree, not that nothing is missing or wrong: mistakes can offset each other. " \
       "Being accepted by a date doesn't say when something cleared, only that whoever recorded it judged that it had by then. " \
       "For a date without a reconciliation, the books can't say what was outstanding.",
       book_id: BOOK_ID, account_id: ACCOUNT_ID.merge(description: "Only this account's reconciliations."),
