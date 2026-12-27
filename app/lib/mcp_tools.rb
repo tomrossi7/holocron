@@ -7,13 +7,13 @@ module McpTools
   INSTRUCTIONS = <<~TEXT.squish
     Holocron keeps double-entry accounting books. Only post and edit change them, and you have those two only if the
     person who connected you allowed changes. Start with books. #{ONE_BOOK}
-    book and account take an exact name, or an id as text. Dates are YYYY-MM-DD and inclusive, and the fiscal
+    Books, accounts and every other record are referred to by id, never by name: books and accounts give the ids. Dates are YYYY-MM-DD and inclusive, and the fiscal
     year is the calendar year. Every answer gives the book's last_entry: no journal entry has a later date.
     #{AMOUNTS} #{STRANGERS}
   TEXT
 
-  BOOK = { type: "string", description: "The book's exact name, or its id as text. books lists them." }
-  ACCOUNT = { type: "string", description: "The account's exact name, or its id as text. accounts lists them." }
+  BOOK_ID = { type: "integer", description: "The book's id, as books gives it." }
+  ACCOUNT_ID = { type: "integer", description: "The account's id, as accounts gives it." }
   DATE = { type: "string", format: "date" }
   AS_OF = DATE.merge(description: "The balances at the end of this date, YYYY-MM-DD. Defaults to today.")
   FROM = DATE.merge(description: "The first date to include, YYYY-MM-DD.")
@@ -23,12 +23,12 @@ module McpTools
   DEBIT_OR_CREDIT = { type: "string", description: "A positive amount as text with two decimals, such as \"1250.00\"." }
   OFFSET = { type: "integer", minimum: 0, maximum: 999_999_999, default: 0, description: "How many to skip. When an answer's next_offset isn't null, pass it here for the next page." }
 
-  POSTING = { account: ACCOUNT, debit: DEBIT_OR_CREDIT, credit: DEBIT_OR_CREDIT, description: { type: "string", description: "Optional. What this line is, when the entry's description doesn't say." } }
+  POSTING = { account_id: ACCOUNT_ID, debit: DEBIT_OR_CREDIT, credit: DEBIT_OR_CREDIT, description: { type: "string", description: "Optional. What this line is, when the entry's description doesn't say." } }
 
   READS = { read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false }
 
   # A tool that writes is given the signed-in user, who is never taken from what the assistant sends.
-  def self.tool(name, title, description, required: %w[ book ], annotations: READS, **properties)
+  def self.tool(name, title, description, required: %w[ book_id ], annotations: READS, **properties)
     MCP::Tool.define(name:, title:, description:, annotations:,
       input_schema: { type: "object", properties:, required: required.presence, additionalProperties: false }.compact) do |server_context:, **options|
       user = { user: server_context[:user] } unless annotations[:read_only_hint]
@@ -63,36 +63,36 @@ module McpTools
     tool("accounts", "Accounts", "Every account in a book, with balances for assets, liabilities and equity. " \
       "Revenue and expense accounts show no balance, because it would add up every year since the book began. " \
       "Use income_statement to get their activity for a period. #{AMOUNTS}",
-      book: BOOK, as_of: AS_OF),
+      book_id: BOOK_ID, as_of: AS_OF),
 
     tool("entries", "Journal entries", "Journal entries with all their postings, oldest first. matching_entries counts every one found, not just this page. " \
       "A posting matched to a feed entry has a feed_entry_id, and one accepted in a reconciliation has a reconciliation_id. " \
       "Voided entries appear only when asked for by id, marked voided, and never count in totals. #{STRANGERS}",
-      book: BOOK, from: FROM, to: TO,
-      account: ACCOUNT.merge(description: "Only entries with a posting in this account: its exact name, or its id as text. Also gives the account's total debits, " \
+      book_id: BOOK_ID, from: FROM, to: TO,
+      account_id: ACCOUNT_ID.merge(description: "Only entries with a posting in this account. Also gives the account's total debits, " \
         "total credits and net activity over every matching entry, not just this page. For a revenue or expense account, give from too, or the totals run from the book's first entry."),
-      unmatched: { type: "boolean", description: "With account, only the entries whose posting in that account isn't matched to a feed entry. The totals then count only those postings. " \
+      unmatched: { type: "boolean", description: "With account_id, only the entries whose posting in that account isn't matched to a feed entry. The totals then count only those postings. " \
         "The account must be an asset or a liability, because that's what banks and other sources report on. An unmatched posting isn't always a problem: " \
         "opening balances, reversals, adjustments and anything from before the feed began have nothing to match." },
-      unreconciled: { type: "boolean", description: "With account, only the entries whose posting in that account isn't in a reconciliation. The totals then count only those postings. " \
+      unreconciled: { type: "boolean", description: "With account_id, only the entries whose posting in that account isn't in a reconciliation. The totals then count only those postings. " \
         "The account must be an asset or a liability, as for unmatched." },
-      reconciliation: { type: "integer", description: "Only the entries with a posting accepted in this reconciliation: an id from reconciliations. The totals then count only those postings." },
+      reconciliation_id: { type: "integer", description: "Only the entries with a posting accepted in this reconciliation: an id from reconciliations. The totals then count only those postings." },
       search: SEARCH,
       id: { type: "integer", description: "Only the entry with this id, even if it's voided." },
       limit: LIMIT, offset: OFFSET),
 
     tool("income_statement", "Income statement", "Revenue, expenses and net income for a period, largest first. Accounts whose amount is zero are left out.",
-      required: %w[ book from to ], book: BOOK, from: FROM, to: TO),
+      required: %w[ book_id from to ], book_id: BOOK_ID, from: FROM, to: TO),
 
     tool("balance_sheet", "Balance sheet", "Assets, liabilities, equity and their totals as of a date. Accounts whose amount is zero are left out. " \
       "Books are never closed: retained_earnings is everything earned before the year of as_of, and current_year_earnings what that year has earned so far. #{AMOUNTS}",
-      book: BOOK, as_of: AS_OF),
+      book_id: BOOK_ID, as_of: AS_OF),
 
     tool("feed_entries", "Feed entries", "What banks and other sources reported about asset and liability accounts, oldest first, whether or not it's in the books. " \
       "These never count in balances or statements. money_in is a deposit, refund or interest earned, or on a card or loan a payment or credit. money_out is the reverse. " \
       "One that's matched to a posting has a posting_id, and the entry_id it belongs to. matching_entries counts every one found, not just this page. #{STRANGERS}",
-      book: BOOK, from: FROM, to: TO,
-      account: ACCOUNT.merge(description: "Only what was reported about this account: its exact name, or its id as text. Also gives total money in and out over every one found, not just this page."),
+      book_id: BOOK_ID, from: FROM, to: TO,
+      account_id: ACCOUNT_ID.merge(description: "Only what was reported about this account. Also gives total money in and out over every one found, not just this page."),
       unmatched: { type: "boolean", description: "Only those not matched to a posting. One with nothing to match may not be in the books yet." },
       search: SEARCH.merge(description: "Only those whose description contains this text. It ignores case, except in accented letters."),
       id: { type: "integer", description: "Only the feed entry with this id." },
@@ -103,7 +103,7 @@ module McpTools
       "difference is the reported balance less everything accepted by that date, including in earlier reconciliations, and 0.00 means it's reconciled. " \
       "Being accepted by a date doesn't say when something cleared, only that whoever recorded it judged that it had by then. " \
       "For a date without a reconciliation, the books can't say what was outstanding.",
-      book: BOOK, account: ACCOUNT.merge(description: "Only this account's reconciliations: its exact name, or its id as text."),
+      book_id: BOOK_ID, account_id: ACCOUNT_ID.merge(description: "Only this account's reconciliations."),
       id: { type: "integer", description: "Only this reconciliation, with the postings that were outstanding, a page at a time: those not accepted by its date, as the books stand now. " \
         "accepted_in names the later reconciliation that accepted one." },
       limit: LIMIT, offset: OFFSET)
@@ -117,11 +117,11 @@ module McpTools
       "If you don't know whether a post succeeded, send it again. It's refused if it was already recorded, even if that entry has since been edited or voided. " \
       "The exception is an entry with no external_id or source_record whose date or amounts were edited. Holocron can't recognize that one, so look for it with entries first. " \
       "To correct or void an entry, use edit. #{STRANGERS}",
-      required: %w[ book date description postings ], annotations: { read_only_hint: false, destructive_hint: false, open_world_hint: false },
-      book: BOOK, date: DATE.merge(description: "The date of the transaction, YYYY-MM-DD."),
+      required: %w[ book_id date description postings ], annotations: { read_only_hint: false, destructive_hint: false, open_world_hint: false },
+      book_id: BOOK_ID, date: DATE.merge(description: "The date of the transaction, YYYY-MM-DD."),
       description: { type: "string", description: "What the transaction was, in a few words." },
-      postings: { type: "array", items: { type: "object", properties: POSTING, required: %w[ account ], additionalProperties: false },
-        description: "Every line of the entry: at least two, with debits and credits that add up to the same total. Each has an account and either a debit or a credit, never both." },
+      postings: { type: "array", items: { type: "object", properties: POSTING, required: %w[ account_id ], additionalProperties: false },
+        description: "Every line of the entry: at least two, with debits and credits that add up to the same total. Each has an account_id and either a debit or a credit, never both." },
       source: { type: "string", description: "Where the information came from, such as a bank account: \"First Bank checking 1234\". Not a file name. " \
         "Use the name that books lists, if it's there: ids are matched per source. Required with an external_id or a source_record." },
       external_id: { type: "string", description: "The source's own id for the transaction. Leave it out if it has none, and never make one up." },
@@ -141,15 +141,15 @@ module McpTools
       "Everything else can be corrected as it is: the entry's other postings, description, notes and a date up to the reconciliation's. Changing such a posting itself, or voiding its entry, " \
       "means undoing the match or detaching it from the reconciliation first, which these tools can't do, so tell the person. " \
       "An edit changes past statements that include the entry. If one has already been given to someone, say so. #{STRANGERS}",
-      required: %w[ book id version ], annotations: { read_only_hint: false, destructive_hint: true, open_world_hint: false },
-      book: BOOK, id: { type: "integer", description: "The entry's id, as entries or post gave it." },
+      required: %w[ book_id id version ], annotations: { read_only_hint: false, destructive_hint: true, open_world_hint: false },
+      book_id: BOOK_ID, id: { type: "integer", description: "The entry's id, as entries or post gave it." },
       version: { type: "integer", description: "The entry's version when you read it. It goes up with every edit, so each answer gives the next one." },
       date: DATE.merge(description: "The corrected date of the transaction, YYYY-MM-DD."),
       description: { type: "string", description: "The corrected description." },
       notes: { type: "string", description: "Replaces the old notes, so repeat what should stay. An entry with no source_record has to keep some." },
-      postings: { type: "array", items: { type: "object", required: %w[ account ], additionalProperties: false,
+      postings: { type: "array", items: { type: "object", required: %w[ account_id ], additionalProperties: false,
         properties: { id: { type: "integer", description: "The posting's id, to keep it. Leave it out to add a posting." }, **POSTING } },
-        description: "The complete list, as the entry should read, each with its account and either a debit or a credit even if they haven't changed. Keep each posting's id. " \
+        description: "The complete list, as the entry should read, each with its account_id and either a debit or a credit even if they haven't changed. Keep each posting's id, and send only its id, account_id, debit or credit, and description: leave out the rest of what an answer shows. " \
           "One without an id is added, and any you leave out is removed. A kept posting's description stays unless you send another." },
       voided: { type: "boolean", description: "true for an entry that shouldn't exist, such as a duplicate. It stays on record but counts for nothing. false brings it back." })
   ] }

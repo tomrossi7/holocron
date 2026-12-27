@@ -11,9 +11,9 @@ class Answers
 
   ENTRY_TEXT = %i[ description notes source external_id source_record ]
   EDIT_TEXT = %i[ description notes ]
-  POSTING_FIELDS = %i[ account debit credit description ]
+  POSTING_FIELDS = %i[ account_id debit credit description ]
 
-  # option says how the interface writes an option's name in a message, such as --account.
+  # option says how the interface writes an option's name in a message, such as --account-id.
   def initialize(books, option: :to_s.to_proc)
     @books, @option = books, option
   end
@@ -26,8 +26,8 @@ class Answers
     } }
   end
 
-  def accounts(book:, as_of: Date.today)
-    book = find_book(book)
+  def accounts(book_id:, as_of: Date.today)
+    book = find_book(book_id)
     balances = book.balances(as_of)
 
     respond book, as_of:, accounts: book.accounts.in_order_of(:kind, Account.kinds.keys).order(:name).map { |account|
@@ -36,19 +36,19 @@ class Answers
     }
   end
 
-  def entries(book:, from: nil, to: nil, account: nil, unmatched: false, unreconciled: false, reconciliation: nil, search: nil, id: nil, limit: 50, offset: 0)
-    book = find_book(book)
+  def entries(book_id:, from: nil, to: nil, account_id: nil, unmatched: false, unreconciled: false, reconciliation_id: nil, search: nil, id: nil, limit: 50, offset: 0)
+    book = find_book(book_id)
     entries = id ? book.journal_entries.where(id:) : book.journal_entries.posted
     entries = entries.where(date: from..to) if from || to
     entries = entries.search(search) if search
 
-    raise Error.new("Give either #{option(:unreconciled)} or #{option(:reconciliation)}, not both") if unreconciled && reconciliation
-    raise Error.new("entries #{option(:unmatched)} needs #{option(:account)}, because most accounts have no feed") if unmatched && !account && !reconciliation
-    raise Error.new("entries #{option(:unreconciled)} needs #{option(:account)}, because most accounts have no statements") if unreconciled && !account
+    raise Error.new("Give either #{option(:unreconciled)} or #{option(:reconciliation_id)}, not both") if unreconciled && reconciliation_id
+    raise Error.new("entries #{option(:unmatched)} needs #{option(:account_id)}, because most accounts have no feed") if unmatched && !account_id && !reconciliation_id
+    raise Error.new("entries #{option(:unreconciled)} needs #{option(:account_id)}, because most accounts have no statements") if unreconciled && !account_id
 
-    reconciliation = find_reconciliation(book, reconciliation, account:) if reconciliation
-    if account || reconciliation
-      account = reconciliation&.account || (unmatched || unreconciled ? account_others_report_on(book, account) : find(book.accounts, account))
+    reconciliation = find_reconciliation(book, reconciliation_id, account_id:) if reconciliation_id
+    if account_id || reconciliation
+      account = reconciliation&.account || (unmatched || unreconciled ? account_others_report_on(book, account_id) : find_account(book, account_id))
 
       postings = (reconciliation || account).postings
       postings = postings.unreconciled if unreconciled
@@ -64,8 +64,8 @@ class Answers
       entries: page(entries, limit, offset).preload(postings: [ :account, :feed_entry ]).map { entry(it) }
   end
 
-  def income_statement(book:, from:, to:)
-    book = find_book(book)
+  def income_statement(book_id:, from:, to:)
+    book = find_book(book_id)
     statement = book.income_statement(from..to)
 
     respond book, from:, to:,
@@ -74,8 +74,8 @@ class Answers
       net_income: money(statement.net_income)
   end
 
-  def balance_sheet(book:, as_of: Date.today)
-    book = find_book(book)
+  def balance_sheet(book_id:, as_of: Date.today)
+    book = find_book(book_id)
     sheet = book.balance_sheet(as_of)
 
     respond book, as_of:,
@@ -86,16 +86,16 @@ class Answers
       total_liabilities_and_equity: money(sheet.total_liabilities_and_equity)
   end
 
-  def feed_entries(book:, from: nil, to: nil, account: nil, unmatched: false, search: nil, id: nil, metadata: false, limit: 50, offset: 0)
-    book = find_book(book)
+  def feed_entries(book_id:, from: nil, to: nil, account_id: nil, unmatched: false, search: nil, id: nil, metadata: false, limit: 50, offset: 0)
+    book = find_book(book_id)
     entries = book.feed_entries
     entries = entries.unmatched if unmatched
     entries = entries.where(id:) if id
     entries = entries.where(date: from..to) if from || to
     entries = entries.search(search) if search
 
-    if account
-      account = find(book.accounts, account)
+    if account_id
+      account = find_account(book, account_id)
       entries = entries.where(account:)
       totals = { account: { **reference(account), kind: account.kind, **entries.totals.transform_values { money(it) } } }
     end
@@ -105,22 +105,22 @@ class Answers
   end
 
   # One transaction, so every figure describes the same moment.
-  def reconciliations(book:, account: nil, id: nil, limit: 50, offset: 0)
-    book = find_book(book)
+  def reconciliations(book_id:, account_id: nil, id: nil, limit: 50, offset: 0)
+    book = find_book(book_id)
 
     Reconciliation.transaction do
-      next outstanding(book, find_reconciliation(book, id, account:), limit, offset) if id
+      next outstanding(book, find_reconciliation(book, id, account_id:), limit, offset) if id
 
       found = book.reconciliations
-      found = found.where(account: find(book.accounts, account)) if account
+      found = found.where(account: find_account(book, account_id)) if account_id
       respond book, **paging(:matching_reconciliations, found, limit, offset), reconciliations: page(found, limit, offset).preload(:account).map { reconciliation(it) }
     end
   end
 
   # The fields are as JSON gives them, except the date. The transaction takes SQLite's write lock before the
   # entry is compared with those already recorded, so two requests can't both record one transaction.
-  def post(book:, user:, **fields)
-    book = find_book(book)
+  def post(book_id:, user:, **fields)
+    book = find_book(book_id)
     object(fields, "the entry", [ :date, *ENTRY_TEXT, :postings, :distinct_from ])
     ENTRY_TEXT.each { text(it, fields[it]) }
     raise Error.new("postings must be a list") unless fields[:postings].is_a?(Array)
@@ -135,8 +135,8 @@ class Answers
   end
 
   # The transaction takes SQLite's write lock first, so a refusal shows what the edit ran into.
-  def edit(book:, user:, **changes)
-    book = find_book(book)
+  def edit(book_id:, user:, **changes)
+    book = find_book(book_id)
     object(changes, "the edit", [ :id, :version, :date, *EDIT_TEXT, :postings, :voided ])
     EDIT_TEXT.each { text(it, changes[it]) }
     id, version = changes.delete(:id), changes.delete(:version)
@@ -158,26 +158,27 @@ class Answers
     end
   end
 
-  def find_book(name_or_id) = find(@books, name_or_id)
+  def find_book(id) = @books.find_by(id:) || raise(Error.new("No book has the id #{id}. books lists them"))
 
-  def find(records, name_or_id)
-    records.find_by(name: name_or_id) ||
-      (records.find_by(id: name_or_id) if name_or_id.match?(/\A\d+\z/)) ||
-      raise(Error.new("No #{records.model_name.singular} matches #{name_or_id.inspect}", records.model_name.plural.to_sym => records.order(:name).pluck(:name)))
+  def find_account(book, id)
+    raise Error.new("account_id must be a whole number, as accounts shows it") unless id.is_a?(Integer)
+
+    book.accounts.find_by(id:) || raise(Error.new("No account in this book has the id #{id}. accounts lists them"))
   end
 
-  def find_reconciliation(book, id, account: nil)
+  def find_reconciliation(book, id, account_id: nil)
     reconciliation = book.reconciliations.find_by(id:) || raise(Error.new("No reconciliation in this book has the id #{id}"))
-    return reconciliation unless account && find(book.accounts, account) != reconciliation.account
+    return reconciliation if account_id.nil? || account_id == reconciliation.account_id
 
-    raise Error.new("Reconciliation #{id} is for #{reconciliation.account.name}")
+    raise Error.new("Reconciliation #{id} is for account #{reconciliation.account_id}, #{reconciliation.account.name}")
   end
 
-  def account_others_report_on(book, name_or_id)
-    account = find(book.accounts, name_or_id)
+  def account_others_report_on(book, id)
+    account = find_account(book, id)
     return account if account.externally_reported?
 
-    raise Error.new("Account must be an asset or a liability, because that's what sources report on", accounts: book.accounts.externally_reported.order(:name).pluck(:name))
+    raise Error.new("Account must be an asset or a liability, because that's what sources report on",
+      accounts: book.accounts.externally_reported.order(:name).map { reference(it) })
   end
 
   def respond(book, **response)
@@ -191,7 +192,7 @@ class Answers
   end
 
   def feed_entry(entry, metadata: false)
-    { id: entry.id, account: entry.account.name, date: entry.date, description: entry.description,
+    { id: entry.id, account_id: entry.account_id, account: entry.account.name, date: entry.date, description: entry.description,
       (entry.amount_cents.positive? ? :money_in : :money_out) => money(entry.amount_cents.abs),
       source: entry.source, external_id: entry.external_id, import_id: entry.import_id,
       posting_id: entry.posting_id, entry_id: entry.posting&.journal_entry_id, metadata: (entry.metadata if metadata) }.compact
@@ -199,7 +200,7 @@ class Answers
 
   def reconciliation(reconciliation)
     accepted = reconciliation.accepted_balance
-    { id: reconciliation.id, version: reconciliation.lock_version, account: reconciliation.account.name, date: reconciliation.date, reported_balance: money(reconciliation.reported_balance_cents),
+    { id: reconciliation.id, version: reconciliation.lock_version, account_id: reconciliation.account_id, account: reconciliation.account.name, date: reconciliation.date, reported_balance: money(reconciliation.reported_balance_cents),
       source: reconciliation.source, recorded_by: reconciliation.recorded_by, recorded_at: reconciliation.created_at,
       changed_at: (reconciliation.updated_at if reconciliation.updated_at != reconciliation.created_at),
       postings: reconciliation.postings.count, accepted_balance: money(accepted), difference: money(reconciliation.difference(accepted:)),
@@ -244,7 +245,7 @@ class Answers
       object(fields, "a posting", POSTING_FIELDS)
       raise Error.new("Each posting needs either a debit or a credit", posting: fields) unless fields.key?(:debit) ^ fields.key?(:credit)
 
-      { account: find(book.accounts, text("account", fields[:account].to_s)), **fields.slice(:description).each_value { text("a posting's description", it) },
+      { account: find_account(book, fields[:account_id]), **fields.slice(:description).each_value { text("a posting's description", it) },
         amount_cents: fields.key?(:debit) ? cents(fields[:debit], posting: fields) : -cents(fields[:credit], posting: fields) }
     end
 
@@ -284,7 +285,7 @@ class Answers
 
     def posting(posting)
       side = posting.amount_cents.negative? ? :credit : :debit
-      { id: posting.id, account: posting.account.name, side => money(posting.amount_cents.abs), description: posting.description,
+      { id: posting.id, account_id: posting.account_id, account: posting.account.name, side => money(posting.amount_cents.abs), description: posting.description,
         feed_entry_id: posting.feed_entry&.id, reconciliation_id: posting.reconciliation_id }.compact
     end
 

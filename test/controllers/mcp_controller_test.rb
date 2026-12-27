@@ -34,8 +34,8 @@ class McpControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "an assistant records an entry only with permission to write, as the user who gave it" do
-    entry = { book: "Studio", date: "2024-05-01", description: "Parking", notes: "Paid in cash",
-      postings: [ { account: "Hosting", debit: "12.50" }, { account: "Checking", credit: "12.50" } ] }
+    entry = { book_id: books(:studio).id, date: "2024-05-01", description: "Parking", notes: "Paid in cash",
+      postings: [ { account_id: accounts(:hosting).id, debit: "12.50" }, { account_id: accounts(:checking).id, credit: "12.50" } ] }
 
     assert_no_difference -> { JournalEntry.count } do
       mcp token(scopes: "read"), "tools/call", name: "post", arguments: entry
@@ -47,7 +47,7 @@ class McpControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "what an assistant asks is kept out of the logs" do
-    log = logged { mcp token, "tools/call", name: "entries", arguments: { book: "Studio", search: "zebra" } }
+    log = logged { mcp token, "tools/call", name: "entries", arguments: { book_id: books(:studio).id, search: "zebra" } }
 
     assert_equal false, response.parsed_body.dig("result", "isError")
     assert_match "McpController#handle", log
@@ -60,7 +60,7 @@ class McpControllerTest < ActionDispatch::IntegrationTest
 
     log = logged do
       assert_error_reported(ActiveRecord::StatementInvalid) do
-        with_new(Answers, broken) { mcp token, "tools/call", name: "entries", arguments: { book: "Studio", search: "zebra" } }
+        with_new(Answers, broken) { mcp token, "tools/call", name: "entries", arguments: { book_id: books(:studio).id, search: "zebra" } }
       end
     end
 

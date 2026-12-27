@@ -7,10 +7,8 @@ class AnswersTest < ActiveSupport::TestCase
 
     assert_equal [ "Studio" ], answers.books[:books].pluck(:name)
     { accounts: {}, entries: {}, income_statement: year, balance_sheet: {}, feed_entries: {}, reconciliations: {} }.each do |answer, options|
-      [ "Rental", books(:rental).id.to_s ].each do |book|
-        error = assert_raises(Answers::Error, "#{answer} found #{book}") { answers.public_send(answer, book:, **options) }
-        assert_equal [ "Studio" ], error.details[:books]
-      end
+      error = assert_raises(Answers::Error, "#{answer} found it") { answers.public_send(answer, book_id: books(:rental).id, **options) }
+      assert_match "No book has the id", error.message
     end
   end
 end
