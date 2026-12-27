@@ -1,4 +1,12 @@
 GIT
+  remote: https://github.com/doorkeeper-gem/doorkeeper.git
+  revision: a500300ac186e4a6bfb503f39df481099e110565
+  branch: main
+  specs:
+    doorkeeper (6.0.0)
+      railties (>= 5)
+
+GIT
   remote: https://github.com/rails/rails.git
   revision: 235eac3045f4484e60dd69349b0c0e0a6a57402e
   branch: main
@@ -118,8 +126,6 @@ GEM
     debug (1.13.3)
       irb (~> 1.17)
       reline (>= 0.3.8)
-    doorkeeper (6.0.0)
-      railties (>= 5)
     drb (2.3.2)
     erb (6.1.0)
     erubi (1.13.1)
@@ -284,7 +290,7 @@ DEPENDENCIES
   bcrypt (~> 3.1)
   csv
   debug
-  doorkeeper (~> 6.0)
+  doorkeeper!
   mcp (~> 1.15)
   propshaft
   puma (>= 5.0)
@@ -314,7 +320,7 @@ CHECKSUMS
   csv (3.4.0) sha256=b5f6653536dc787c8c8b9fe10ca6b8b9d2a8382ff93ee147662b3a085c7a21b2
   date (3.7.1) sha256=43ee12d968755d823e88b146f226e4d82895988d213aeb3bba7b2583b5e9ded7
   debug (1.13.3) sha256=21dacdbe35bcfca030f47f3c6c1888f20524e5afbf4195911f295e6e4eb218dd
-  doorkeeper (6.0.0) sha256=78c2c5a6c842ee4773e024bb3a13bf68843ef9629d2781bb67d43c646c6125f7
+  doorkeeper (6.0.0)
   drb (2.3.2) sha256=14c535ddc25c0a3eebace5b61d30697bd55762d6accf53fa95bca18109e318ef
   erb (6.1.0) sha256=23b3069b7da84f36519eb4a18f40bb8e79b98efa9afacdaaf19e39eff350037b
   erubi (1.13.1) sha256=a082103b0885dbc5ecf1172fede897f9ebdb745a4b97a5e8dc63953db1ee4ad9

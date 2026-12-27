@@ -97,29 +97,6 @@ class McpConnectionTest < ActionDispatch::IntegrationTest
     assert_equal I18n.t("doorkeeper.scopes").values_at(:read, :write), css_select("#oauth-permissions li").map { it.text.strip }
   end
 
-  # Works around Doorkeeper 6.0.0. Remove this with the uncached line in AuthorizationsController.
-  test "an assistant new to this server reaches the approval page when two of its requests arrive at once" do
-    sign_in_as users(:owner)
-    Doorkeeper::OAuth::ClientIdMetadataDocument.cache.clear
-
-    # The other request stores the assistant while this one is fetching its document. It's written past
-    # Active Record, as another connection's write would be, so this request's cached lookups aren't cleared.
-    site = Object.new
-    site.define_singleton_method(:fetch) do |_url|
-      Doorkeeper::Application.lease_connection.raw_connection.execute(
-        "INSERT INTO oauth_applications (name, uid, secret, redirect_uri, scopes, confidential, client_id_metadata_materialized_at, created_at, updated_at) " \
-        "VALUES ('claude.ai: Claude', ?, '', ?, 'read', 0, datetime('now'), datetime('now'), datetime('now'))", [ CLAUDE[:client_id], CLAUDE[:redirect_uris].sole ])
-      CLAUDE.to_json
-    end
-
-    with_new Doorkeeper::HttpFetcher, site do
-      get oauth_authorization_url, params: { client_id: CLAUDE[:client_id], redirect_uri: CLAUDE[:redirect_uris].sole, response_type: "code",
-        resource: McpController::URL, code_challenge: SecureRandom.urlsafe_base64(32), code_challenge_method: "S256" }
-    end
-
-    assert_select "form"
-  end
-
   private
     # Doorkeeper keeps a fetched document for a minute.
     def published(document, &)
