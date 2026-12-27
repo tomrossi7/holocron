@@ -1,6 +1,6 @@
 # Project agent guidance
 
-Holocron is a small, trustworthy accounting engine that people use through their own AI agent. Read the [manifesto](MANIFESTO.md) for our goals and the [README](README.md) for how the ledger works, its rules and the setup.
+Holocron is a small, trustworthy accounting engine that people use through their own AI agent. Read the [README](README.md) for the [manifesto](README.md#the-manifesto), the setup and what the ledger guarantees.
 
 If `.ai/private/AGENTS.md` exists, read it at the start of each session. Searches can skip it because git ignores it.
 
