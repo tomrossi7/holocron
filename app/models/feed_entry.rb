@@ -14,7 +14,7 @@ class FeedEntry < ApplicationRecord
   validate :metadata_is_an_object
   # Only on update: an import compares ids itself, to tell a repeat from a change.
   validates :external_id, uniqueness: { scope: [ :account_id, :source ], message: "is already stored for this source" }, allow_nil: true, on: :update
-  validate :unmatched_first, on: :update, if: -> { changed.excluding("posting_id").any? }
+  validate :unmatched_first, on: :update, if: -> { changed.excluding("posting_id", "metadata").any? }
   before_destroy do
     errors.clear
     throw :abort if unmatched_first

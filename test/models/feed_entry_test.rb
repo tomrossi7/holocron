@@ -36,9 +36,11 @@ class FeedEntryTest < ActiveSupport::TestCase
     assert_match "external_id is already stored for this source", entry.errors.full_messages.to_sentence
   end
 
-  test "a matched feed entry is corrected or deleted only once it's unmatched" do
+  test "a matched feed entry is corrected or deleted only once it's unmatched, but its metadata can change" do
     entry, posting = feed_entry.tap(&:save!), spend(-4_50)
     assert entry.match(posting)
+    assert entry.update(metadata: { "merchant" => "Bean Bar" })
+    assert_not entry.update(metadata: { "merchant" => "Bean" }, date: entry.date + 1)
 
     [ -> { entry.update(description: "Tea") }, -> { entry.destroy } ].each do |change|
       assert_not change.call

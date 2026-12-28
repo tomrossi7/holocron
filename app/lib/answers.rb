@@ -192,6 +192,7 @@ class Answers
       shown = feed_entry(reported, metadata: true)
       raise Error.new("Nothing was changed. The feed entry is at version #{reported.lock_version}, not #{version}.", feed_entry: shown,
         help: "It changed after you read it, or your own request already succeeded. If it still needs changing, send version #{reported.lock_version}.") unless reported.lock_version == version
+      changes[:metadata] = reported.metadata.to_h.merge(changes[:metadata].stringify_keys) if changes[:metadata]
       next respond(book, (delete ? :deleted : :edited) => feed_entry(reported, metadata: true)) if delete ? reported.destroy : reported.update(changes)
 
       raise Error.new("Nothing was changed. #{reported.errors.full_messages.to_sentence}.", feed_entry: shown)

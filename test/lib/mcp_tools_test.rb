@@ -349,6 +349,7 @@ class McpToolsTest < ActiveSupport::TestCase
     correction = { id: matched["id"], money_out: "4.75", description: "Coffee and tip", metadata: { tip: "0.25" } }
 
     assert_match "unmatch it first", refused("edit_feed_entry", version: matched["version"], **correction)
+    matched = ask("edit_feed_entry", id: matched["id"], version: matched["version"], metadata: { cardholder: "Ana" })["edited"].except("metadata")
     assert_match "matched to another posting", refused("unmatch", feed_entry_id: matched["id"], posting_id: other)
     unmatched = ask("unmatch", feed_entry_id: matched["id"], posting_id: matched["posting_id"])["unmatched"]
     assert_equal matched.except("posting_id", "entry_id", "version"), unmatched.except("version")
@@ -356,7 +357,7 @@ class McpToolsTest < ActiveSupport::TestCase
     stale = JSON.parse(refused("edit_feed_entry", version: matched["version"], **correction))
     assert_match "at version #{unmatched["version"]}, not #{matched["version"]}", stale["error"]
     edited = ask("edit_feed_entry", version: unmatched["version"], **correction)["edited"]
-    assert_equal({ **unmatched, "version" => unmatched["version"] + 1, "money_out" => "4.75", "description" => "Coffee and tip", "metadata" => { "tip" => "0.25" } }, edited)
+    assert_equal({ **unmatched, "version" => unmatched["version"] + 1, "money_out" => "4.75", "description" => "Coffee and tip", "metadata" => { "cardholder" => "Ana", "tip" => "0.25" } }, edited)
 
     assert_match "delete alone", refused("edit_feed_entry", id: edited["id"], version: edited["version"], delete: true, description: "Tea")
     assert_match "delete alone", refused("edit_feed_entry", id: edited["id"], version: edited["version"])

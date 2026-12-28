@@ -33,7 +33,9 @@ module McpTools
     date: DATE.merge(description: "The date the source gives the transaction, YYYY-MM-DD."),
     description: { type: "string", description: "The source's description, copied exactly. Rewording it makes a repeat look new." },
     money_in: AMOUNT, money_out: AMOUNT, external_id: EXTERNAL_ID,
-    metadata: { type: "object", description: "Anything else the source gave, such as the original line. Send numbers that must stay exact as text." }
+    metadata: { type: "object", description: "Everything else the source gave about the transaction, as it gave it. It's the evidence the description doesn't show " \
+      "and someone will ask about later: who made the purchase, when it was actually made, the merchant. Don't trim it to make an import smaller: " \
+      "send more calls of whole dates instead. Send numbers that must stay exact as text." }
   }
   ROW = REPORTED.merge(distinct_from: { type: "array", items: { type: "integer" },
     description: "The ids of the stored feed entries that a refusal showed beside this row, once you've checked that each is a different transaction." })
@@ -215,15 +217,16 @@ module McpTools
       required: %w[ book_id feed_entry_id posting_id ], annotations: CHANGES.merge(idempotent_hint: true),
       book_id: BOOK_ID, feed_entry_id: { type: "integer", description: "The feed entry's id." }, posting_id: POSTING_ID),
 
-    tool("edit_feed_entry", "Correct or delete a feed entry", "Correct or delete one stored feed entry, as when the source corrected a transaction or a row was imported wrong. " \
+    tool("edit_feed_entry", "Correct or delete a feed entry", "Correct or delete one stored feed entry, as when the source corrected a transaction or a row was imported wrong, " \
+      "or add what else the source gave to its metadata. " \
       "Send its id and version, and only what should change: any of date, description, money_in or money_out, external_id and metadata, as import takes them. " \
       "Whatever you leave out stays as it is. Or send delete: true and no changes, for one that shouldn't be stored. " \
-      "A matched feed entry is refused until it's unmatched. The account and source can't change: delete the feed entry and import it again. " \
+      "A matched feed entry is refused until it's unmatched, unless only its metadata changes. The account and source can't change: delete the feed entry and import it again. " \
       "If it has changed since the version you send, it's refused and you get it as it now reads. Earlier values aren't kept.",
       required: %w[ book_id id version ], annotations: CHANGES,
       book_id: BOOK_ID, id: { type: "integer", description: "The feed entry's id." },
       version: { type: "integer", description: "The feed entry's version when you read it. It goes up with every change, including a match." },
-      **undescribed(REPORTED), metadata: { type: "object", description: "Replaces all of the old metadata." },
+      **undescribed(REPORTED), metadata: { type: "object", description: "Added to the stored metadata: a key you send replaces that key, and the rest stays." },
       delete: { type: "boolean" })
   ] }
 

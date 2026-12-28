@@ -183,7 +183,7 @@ An assistant can import a month of feed entries and then work through them, or r
 
 - **Sending the same thing again records nothing twice.** An import adds only what isn't stored yet, and a feed entry that's already matched is refused when it's recorded again.
 - **Holocron has only what the assistant gave it.** A row it typed can be wrong or missing. An import answers with counts and totals to check against the source. Reconciling to a statement shows that the balances agree, not that nothing is missing: two missing transactions can offset each other. Compare individual transactions against the statement to check for missing or incorrect entries.
-- **A feed entry can be corrected or deleted while it's unmatched.** Earlier values aren't kept.
+- **A feed entry can be corrected or deleted while it's unmatched.** Earlier values aren't kept. Its metadata, whatever else the source gave, can be added to even while it's matched.
 
 A matched or reconciled posting keeps its account and amount, and its entry can't be voided, until it's unmatched or detached. Reconciling doesn't lock a period: other changes to the books can still alter its difference. An assistant can read reconciliations over MCP, but for now it can't record or change one.
 
