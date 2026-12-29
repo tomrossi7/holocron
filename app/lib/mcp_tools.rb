@@ -48,6 +48,9 @@ module McpTools
       "account_id, source and one row as import takes them. A report is found if it's already stored and added if it isn't, by import's rules, so you needn't know which." }
   POSTING_ID = { type: "integer", description: "The posting's id, as entries or post shows it. Not its entry's id." }
 
+  ACCOUNT_NAME = { type: "string", description: "What statements will call it, such as \"Bank fees\". It's unique in its book whatever its case, except in accented letters. " \
+    "Spaces around it are dropped, and repeated spaces inside it become one." }
+
   READS = { read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false }
   ADDS = { read_only_hint: false, destructive_hint: false, open_world_hint: false }
   CHANGES = ADDS.merge(destructive_hint: true)
@@ -227,6 +230,27 @@ module McpTools
       book_id: BOOK_ID, id: { type: "integer", description: "The feed entry's id." },
       version: { type: "integer", description: "The feed entry's version when you read it. It goes up with every change, including a match." },
       **undescribed(REPORTED), metadata: { type: "object", description: "Added to the stored metadata: a key you send replaces that key, and the rest stays." },
+      delete: { type: "boolean" }),
+
+    tool("add_account", "Add an account", "Add an account to a book. Read accounts first, and use one that already covers what you need. " \
+      "A second account for the same thing, such as \"Bank fee\" beside \"Bank fees\", splits its history across two lines, and these tools can't merge accounts. " \
+      "Add one when the person asks for it, or when what you're recording fits no account and would otherwise go somewhere it doesn't belong. Then tell the person what you added. " \
+      "The answer gives the new account's id, and the book's other accounts of its kind. If one of those already covers it, delete the new one and use that. " \
+      "A kind can't change later, and an account can't be deleted once anything uses it, so check both before you post to it.",
+      required: %w[ book_id name kind ], annotations: ADDS,
+      book_id: BOOK_ID, name: ACCOUNT_NAME,
+      kind: { type: "string", enum: Account.kinds.keys, description: "asset is what the book owns: a bank account, cash, equipment. liability is what it owes: a credit card, a loan. " \
+        "equity is the owners' stake: opening balances, what they put in and take out. revenue is what it earns. expense is what it spends to run, or for a household, to live." }),
+
+    tool("edit_account", "Rename or delete an account", "Rename an account, or delete one that nothing uses. Send name, or delete: true, never both. " \
+      "A rename changes the label on everything the account has ever held, in every statement for every period. So rename only to fix or sharpen the label, " \
+      "as from \"Hostng\" to \"Hosting\", or \"Fees\" to \"Bank fees\" when bank fees are all it holds. Never rename an account to make it mean something else or to reuse it: " \
+      "its past entries would be relabelled as something they weren't. For that, add an account, and use edit to move the entries that belong in it. " \
+      "Delete is for an account made by mistake: the wrong kind, a duplicate, the wrong book. It's refused while a posting, feed entry or reconciliation uses the account, " \
+      "even a posting in a voided entry, and the refusal says what uses it. An account's kind can't change: delete it and add it again, which works only while nothing uses it. " \
+      "The answer gives the account as it now reads. Tell the person what you renamed or deleted.",
+      required: %w[ book_id id ], annotations: CHANGES,
+      book_id: BOOK_ID, id: ACCOUNT_ID, name: ACCOUNT_NAME.merge(description: "The new name. #{ACCOUNT_NAME[:description]}"),
       delete: { type: "boolean" })
   ] }
 

@@ -1,17 +1,22 @@
 class Account < ApplicationRecord
   belongs_to :book
-  has_many :postings
-  has_many :feed_entries
-  has_many :reconciliations
+  # A voided entry's postings count, because it can be brought back.
+  has_many :postings, dependent: :restrict_with_error
+  has_many :feed_entries, dependent: :restrict_with_error
+  has_many :reconciliations, dependent: :restrict_with_error
 
   enum :kind, %w[ asset liability equity revenue expense ].index_by(&:itself), validate: true
-  attr_readonly :kind
+  attr_readonly :kind, :book_id
 
   # Banks, card companies and other outsiders report on these, so only these have feeds and reconciliations.
   scope :externally_reported, -> { asset.or(liability) }
 
-  normalizes :name, with: -> { it.strip }
-  validates :name, presence: true, uniqueness: { scope: :book_id }
+  normalizes :name, with: -> { it.squish }
+  validates :name, presence: true, uniqueness: { scope: :book_id, case_sensitive: false,
+    message: "is taken by another account in this book. Names that differ only in case or spacing are the same name" }
+
+  # As the unique index compares them. SQLite folds the case of unaccented letters only.
+  scope :named, ->(name) { where("lower(name) = lower(?)", name) }
 
   def balance(date = Date.today) = on_normal_side(postings.dated(..date).sum(:amount_cents))
 

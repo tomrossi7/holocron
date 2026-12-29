@@ -13,6 +13,9 @@ class Answers
   ALREADY_MATCHED = "If that's this transaction, it's already recorded: use edit if it needs correcting. A second identical transaction needs " \
     "its own feed entry, which import adds when it's sent both rows. To match the feed entry to another posting, unmatch it first."
 
+  IN_USE = "An account that's in use is part of the book's history, so it stays. If only its label is wrong, rename it. " \
+    "Otherwise tell the person what uses it, and ask how they want it corrected."
+
   PROBLEMS = {
     repeated_id: "An earlier row has the same external_id. Send each transaction once.",
     changed: "This source's id is stored with a different date, amount or description. If the source corrected it, correct the stored one with edit_feed_entry, " \
@@ -127,13 +130,15 @@ class Answers
     end
   end
 
-  # FeedImport is its own transaction.
   def import(book_id:, account_id:, source:, rows:)
     book = find_book(book_id)
-    import = FeedImport.new(account_others_report_on(book, account_id), source:, entries: rows.map { feed_attributes(it) })
-    refuse_import(import, rows) unless import.save
 
-    respond book, imported: { rows: rows.size, added: import.added.size, already_stored: import.already_stored_count, **import.totals.transform_values { money(it) } }
+    FeedEntry.transaction do
+      import = FeedImport.new(account_others_report_on(book, account_id), source:, entries: rows.map { feed_attributes(it) })
+      refuse_import(import, rows) unless import.save
+
+      respond book, imported: { rows: rows.size, added: import.added.size, already_stored: import.already_stored_count, **import.totals.transform_values { money(it) } }
+    end
   end
 
   # The transaction takes SQLite's write lock before the
@@ -142,9 +147,9 @@ class Answers
   def post(book_id:, feed_entry: nil, **fields)
     book = find_book(book_id)
 
-    entry = book.journal_entries.new(**fields.except(:postings), recorded_by: @user, distinct_from: ids(fields[:distinct_from]),
-      postings_attributes: fields[:postings].map { posting_attributes(book, it) })
     JournalEntry.transaction do
+      entry = book.journal_entries.new(**fields.except(:postings), recorded_by: @user, distinct_from: ids(fields[:distinct_from]),
+        postings_attributes: fields[:postings].map { posting_attributes(book, it) })
       if feed_entry
         reported = reported_feed_entry(book, feed_entry)
         shown = stored(reported)
@@ -199,15 +204,49 @@ class Answers
     end
   end
 
+  # The transaction takes SQLite's write lock first, so the account that has a taken name is still there to show.
+  def add_account(book_id:, name:, kind:)
+    book = find_book(book_id)
+
+    Account.transaction do
+      account = book.accounts.new(name:, kind:)
+      raise Error.new("Nothing was added. #{account.errors.full_messages.to_sentence}.", **name_taken(account)) unless account.save
+
+      respond book, added: account(account), others_of_its_kind: book.accounts.where(kind:).excluding(account).order(:name).map { reference(it) }
+    end
+  end
+
+  # The transaction takes SQLite's write lock first, so the account can't be deleted between being found and being renamed.
+  def edit_account(book_id:, id:, name: nil, delete: false)
+    book = find_book(book_id)
+    raise Error.new("Send a new name, or delete: true, not both") unless delete ^ name
+
+    Account.transaction do
+      account = find_account(book, id)
+      shown = account(account)
+
+      if delete
+        next respond(book, deleted: shown) if account.destroy
+
+        raise Error.new("Nothing was deleted. #{account.errors.full_messages.to_sentence}.", account: shown, help: IN_USE,
+          used_by: { postings: account.postings.count, feed_entries: account.feed_entries.count, reconciliations: account.reconciliations.count },
+          voided_entries: book.journal_entries.where(voided: true, id: account.postings.select(:journal_entry_id)).ids.sort.presence)
+      end
+      next respond(book, renamed: { **shown, name: account.name, renamed_from: shown[:name] }) if account.update(name:)
+
+      raise Error.new("Nothing was changed. #{account.errors.full_messages.to_sentence}.", account: shown, **name_taken(account))
+    end
+  end
+
   # The transaction takes SQLite's write lock first, so a refusal shows what the edit ran into.
   def edit(book_id:, **changes)
     book = find_book(book_id)
     id, version = changes.delete(:id), changes.delete(:version)
     raise Error.new("id and version must be whole numbers, as entries shows them") unless [ id, version ].all?(Integer)
     raise Error.new("Say what to change: date, description, notes, postings or voided") if changes.empty?
-    changes[:postings] = edited_postings(book, changes[:postings]) if changes.key?(:postings)
 
     JournalEntry.transaction do
+      changes[:postings] = edited_postings(book, changes[:postings]) if changes.key?(:postings)
       entry = book.journal_entries.find_by(id:) || raise(Error.new("No journal entry in this book has the id #{id}"))
       next respond(book, edited: entry(entry)) if entry.edit(version:, edited_by: @user, **changes)
 
@@ -305,6 +344,15 @@ class Answers
     end
 
     def reference(record) = { id: record.id, name: record.name }
+
+    def account(account) = { **reference(account), kind: account.kind }
+
+    def name_taken(account)
+      return {} unless account.errors.of_kind?(:name, :taken)
+
+      { taken_by: account(account.book.accounts.named(account.name).excluding(account).sole),
+        help: "If that account is what you meant, use it. If it's something else, choose a name that tells the two apart." }
+    end
 
     def money(cents) = format("%.2f", cents / 100r)
 

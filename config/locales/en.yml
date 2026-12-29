@@ -37,4 +37,4 @@ en:
   doorkeeper:
     scopes:
       read: "Read every book in this Holocron: accounts, journal entries, statements, feed entries and reconciliations"
-      write: "Change every book in this Holocron: record journal entries in your name, correct or void the ones already there, and add, match, correct or delete feed entries"
+      write: "Change every book in this Holocron: record journal entries in your name, correct or void the ones already there, add, match, correct or delete feed entries, and add, rename or delete accounts"

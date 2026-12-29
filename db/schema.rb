@@ -10,14 +10,14 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.2].define(version: 2026_12_27_205752) do
+ActiveRecord::Schema[8.2].define(version: 2026_12_29_120000) do
   create_table "accounts", force: :cascade do |t|
     t.integer "book_id", null: false
     t.string "name", null: false
     t.string "kind", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index ["book_id", "name"], name: "index_accounts_on_book_id_and_name", unique: true
+    t.index "book_id, lower(name)", name: "index_accounts_on_book_id_and_lower_name", unique: true
     t.index ["book_id"], name: "index_accounts_on_book_id"
     t.index ["id", "book_id"], name: "index_accounts_on_id_and_book_id", unique: true
     t.check_constraint "kind IN ('asset', 'liability', 'equity', 'revenue', 'expense')", name: "kind_is_known"

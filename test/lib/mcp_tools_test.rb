@@ -103,7 +103,8 @@ class McpToolsTest < ActiveSupport::TestCase
     assert_equal [ "Studio" ], ask("books", book_id: nil, answers: only_studio)["books"].pluck("name")
     required = { "income_statement" => { from: "2024-01-01", to: "2024-12-31" }, "post" => submission, "edit" => { id: 1, version: 0, voided: true },
       "import" => { account_id: id(:checking), source: "First Harbor", rows: [ coffee ] }, "match" => { feed_entry: report, posting_id: 1 },
-      "unmatch" => { feed_entry_id: 1, posting_id: 1 }, "edit_feed_entry" => { id: 1, version: 0, delete: true } }
+      "unmatch" => { feed_entry_id: 1, posting_id: 1 }, "edit_feed_entry" => { id: 1, version: 0, delete: true },
+      "add_account" => { name: "Travel", kind: "expense" }, "edit_account" => { id: 1, delete: true } }
     (McpTools::TOOLS.values.flatten.map(&:tool_name) - [ "books" ]).each do |tool|
       assert_match "No book has the id", refused(tool, book_id: @rental, answers: only_studio, **required.fetch(tool, {})), tool
     end
@@ -214,6 +215,8 @@ class McpToolsTest < ActiveSupport::TestCase
         [ "import", { account_id: id(:checking), source: "First Harbor", rows: [ coffee(amount: "4.50") ] } ],
         [ "match", { feed_entry: report(import_id: "1"), posting_id: entry.posting_ids.last } ],
         [ "edit_feed_entry", { id: 1, version: 0, source: "Bayside" } ],
+        [ "add_account", { name: "Travel", kind: "cost" } ],
+        [ "edit_account", { id: id(:hosting), kind: "asset" } ],
         [ "entries", { offset: 10**30 } ],
         [ "entries", { search: "z" * 60_000 } ]
       ].each { |tool, arguments| refused(tool, **arguments) }
@@ -363,6 +366,43 @@ class McpToolsTest < ActiveSupport::TestCase
     assert_match "delete alone", refused("edit_feed_entry", id: edited["id"], version: edited["version"])
     assert_equal edited, ask("edit_feed_entry", id: edited["id"], version: edited["version"], delete: true)["deleted"]
     assert_equal 0, ask("feed_entries")["matching_entries"]
+  end
+
+  test "an added account comes back beside the others of its kind, and a name that's taken shows which account has it" do
+    added = ask("add_account", name: " Bank  fees ", kind: "expense")
+
+    assert_equal({ "name" => "Bank fees", "kind" => "expense" }, added["added"].except("id"))
+    others = added["others_of_its_kind"].pluck("name")
+    assert_includes others, "Hosting"
+    assert_empty others & [ "Bank fees", "Checking" ]
+    taken = JSON.parse(refused("add_account", name: "bank FEES", kind: "asset"))
+    assert_match "Nothing was added. Name is taken", taken["error"]
+    assert_equal added["added"], taken["taken_by"]
+    assert_match "can't be blank", refused("add_account", name: " ", kind: "asset")
+  end
+
+  test "an account is renamed, but never to a name that's taken" do
+    hosting = { "id" => id(:hosting), "name" => "Hosting", "kind" => "expense" }
+
+    assert_equal({ **hosting, "name" => "Web hosting", "renamed_from" => "Hosting" }, ask("edit_account", id: id(:hosting), name: "Web hosting")["renamed"])
+    assert_equal "Web hosting", ask("entries", account_id: id(:hosting))["account"]["name"]
+    taken = JSON.parse(refused("edit_account", id: id(:hosting), name: "INTEREST"))
+    assert_equal [ { **hosting, "name" => "Web hosting" }, id(:interest) ], [ taken["account"], taken["taken_by"]["id"] ]
+    assert_equal "WEB HOSTING", ask("edit_account", id: id(:hosting), name: "WEB HOSTING")["renamed"]["name"]
+    assert_match "No account in this book", refused("edit_account", id: id(:rental_checking), name: "Operating")
+    assert_match "not both", refused("edit_account", id: id(:hosting), name: "Servers", delete: true)
+    assert_match "not both", refused("edit_account", id: id(:hosting))
+  end
+
+  test "an account is deleted only while nothing uses it, and a refusal says what does" do
+    voided = post("2025-03-04", savings: 5_00, checking: -5_00)
+    edit voided, voided: true
+
+    assert_equal "Depreciation", ask("edit_account", id: id(:depreciation), delete: true)["deleted"]["name"]
+    assert_not_includes ask("accounts")["accounts"].pluck("name"), "Depreciation"
+    in_use = JSON.parse(refused("edit_account", id: id(:savings), delete: true))
+    assert_match "Nothing was deleted", in_use["error"]
+    assert_equal [ { "postings" => 1, "feed_entries" => 0, "reconciliations" => 0 }, [ voided.id ], "Savings" ], in_use.values_at("used_by", "voided_entries").push(in_use["account"]["name"])
   end
 
   test "mistakes in what a source reported are explained, and nothing is stored" do
