@@ -52,6 +52,14 @@ Do it when you introduce a capability or materially change how agents interact w
 - Look for wrong conclusions drawn from correct output, not only failed calls.
 - When an agent struggles, first consider whether the tools or their descriptions could be improved.
 
+## Production access
+
+For agents working on the code, not those keeping the books. The live database is the one in the server's `DATABASE_URL`. Never run tests or `bin/ci` with the server's settings loaded: they would replace it.
+
+- **Read** with `sqlite3 -readonly`.
+- **Write** only when asked, through the Rails models or migrations. Show the exact code and its expected effects, and run it once, only after the user replies exactly `RUN`.
+- **If it fails or is interrupted,** don't retry. Report what ran and what's uncertain, and propose a fix for a fresh `RUN`.
+
 ## Protect private data
 
 - Real financial records, exports, credentials and company names stay out of the repository, including in tests, commit messages and examples. Use invented data.
