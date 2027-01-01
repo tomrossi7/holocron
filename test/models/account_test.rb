@@ -5,7 +5,7 @@ class AccountTest < ActiveSupport::TestCase
     assert_raises(ActiveRecord::ReadonlyAttributeError) { accounts(:hosting).update!(kind: :asset) }
   end
 
-  test "an account cannot move to another book, because its reconciliations would go with it" do
+  test "an account cannot move to another book, because its reported balances would go with it" do
     assert_raises(ActiveRecord::ReadonlyAttributeError) { accounts(:savings).update!(book: books(:rental)) }
   end
 
@@ -33,7 +33,7 @@ class AccountTest < ActiveSupport::TestCase
   test "an account is deleted only while nothing uses it, even a voided entry" do
     edit post("2024-01-01", checking: 100_00, subscriptions: -100_00), voided: true
     FeedImport.new(accounts(:savings), source: "First Harbor", entries: [ { date: "2024-01-01", description: "Deposit", amount_cents: 100_00 } ]).save
-    Reconciliation.new(account: accounts(:credit_card), date: "2024-01-31", reported_balance_cents: 0, source: "Statement", recorded_by: "Test agent").record
+    ReportedBalance.create!(account: accounts(:credit_card), date: "2024-01-31", balance_cents: 0, source: "Statement", recorded_by: users(:owner))
 
     %i[ checking savings credit_card ].each { assert_not accounts(it).destroy, it }
     assert accounts(:bank_loan).destroy

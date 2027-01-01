@@ -104,7 +104,9 @@ class McpToolsTest < ActiveSupport::TestCase
     required = { "income_statement" => { from: "2024-01-01", to: "2024-12-31" }, "post" => submission, "edit" => { id: 1, version: 0, voided: true },
       "import" => { account_id: id(:checking), source: "First Harbor", rows: [ coffee ] }, "match" => { feed_entry: report, posting_id: 1 },
       "unmatch" => { feed_entry_id: 1, posting_id: 1 }, "edit_feed_entry" => { id: 1, version: 0, delete: true },
-      "add_account" => { name: "Travel", kind: "expense" }, "edit_account" => { id: 1, delete: true } }
+      "add_account" => { name: "Travel", kind: "expense" }, "edit_account" => { id: 1, delete: true },
+      "record_reported_balance" => { account_id: id(:checking), date: "2024-01-31", reported_balance: "0.00", source: "Statement" },
+      "edit_reported_balance" => { id: 1, version: 0, delete: true } }
     (McpTools::TOOLS.values.flatten.map(&:tool_name) - [ "books" ]).each do |tool|
       assert_match "No book has the id", refused(tool, book_id: @rental, answers: only_studio, **required.fetch(tool, {})), tool
     end
@@ -147,6 +149,8 @@ class McpToolsTest < ActiveSupport::TestCase
     {
       { postings: [ hosting, { **checking, credit: "12.00" } ] } => "Postings must balance",
       { postings: [ hosting, { **checking, credit: "12.5" } ] } => "text with two decimals",
+      { postings: [ hosting, { **checking, credit: "0.00" } ] } => "positive text with two decimals",
+      { postings: [ hosting, { **checking, credit: "-12.50" } ] } => "positive text with two decimals",
       { postings: [ hosting, { **checking, debit: "12.50" } ] } => "either a debit or a credit",
       { postings: [ hosting, { **checking, account_id: 0 } ] } => "No account in this book has the id 0",
       { postings: [ hosting, { **checking, account_id: id(:rent) } ] } => "No account in this book",
@@ -217,6 +221,8 @@ class McpToolsTest < ActiveSupport::TestCase
         [ "edit_feed_entry", { id: 1, version: 0, source: "Bayside" } ],
         [ "add_account", { name: "Travel", kind: "cost" } ],
         [ "edit_account", { id: id(:hosting), kind: "asset" } ],
+        [ "record_reported_balance", { account_id: id(:checking), date: "2024-01-31", reported_balance: "0.00", source: "Statement", recorded_by: users(:bookkeeper).email_address } ],
+        [ "edit_reported_balance", { id: 1, version: 0, account_id: id(:savings) } ],
         [ "entries", { offset: 10**30 } ],
         [ "entries", { search: "z" * 60_000 } ]
       ].each { |tool, arguments| refused(tool, **arguments) }
@@ -402,7 +408,7 @@ class McpToolsTest < ActiveSupport::TestCase
     assert_not_includes ask("accounts")["accounts"].pluck("name"), "Depreciation"
     in_use = JSON.parse(refused("edit_account", id: id(:savings), delete: true))
     assert_match "Nothing was deleted", in_use["error"]
-    assert_equal [ { "postings" => 1, "feed_entries" => 0, "reconciliations" => 0 }, [ voided.id ], "Savings" ], in_use.values_at("used_by", "voided_entries").push(in_use["account"]["name"])
+    assert_equal [ { "postings" => 1, "feed_entries" => 0, "reported_balances" => 0 }, [ voided.id ], "Savings" ], in_use.values_at("used_by", "voided_entries").push(in_use["account"]["name"])
   end
 
   test "mistakes in what a source reported are explained, and nothing is stored" do
@@ -425,47 +431,96 @@ class McpToolsTest < ActiveSupport::TestCase
     end
   end
 
-  test "entries can be limited to what's in a reconciliation, or in none" do
-    january = reconcile("2024-01-31", 59_700_00, all_except: []).id
-    checking = { account_id: id(:checking) }
-
-    accepted, left = ask("entries", reconciliation_id: january), ask("entries", **checking, unreconciled: true)
-    assert_equal [ [ 2, "59700.00" ], [ 3, "-707.00" ] ], [ accepted, left ].map { [ it["matching_entries"], it["account"]["net_activity"] ] }
-    assert_equal({ "id" => january, "version" => 0 }, accepted["reconciliation"])
-    assert_equal january, accepted["entries"].first["postings"].find { it["account"] == "Checking" }["reconciliation_id"]
-    assert_equal 2, ask("entries", reconciliation_id: january, unmatched: true)["matching_entries"]
-    [ [ "entries", { reconciliation_id: january } ], [ "reconciliations", { id: january } ] ].each do |tool, arguments|
-      assert_match "#{id(:checking)}, Checking", refused(tool, account_id: id(:savings), **arguments)
-    end
-    assert_match "not both", refused("entries", **checking, unreconciled: true, reconciliation_id: january)
-    assert_match "No reconciliation in this book", refused("entries", book_id: @rental, reconciliation_id: january)
-  end
-
   test "filters that need an account say so, and which accounts sources report on" do
     assert_match "unmatched needs account_id", refused("entries", unmatched: true)
-    assert_match "unreconciled needs account_id", refused("entries", unreconciled: true)
-    [ :unmatched, :unreconciled ].each do |filter|
-      answer = JSON.parse(refused("entries", account_id: id(:hosting), filter => true))
-      assert_match "asset or a liability", answer["error"]
-      assert_includes answer["accounts"], { "id" => id(:checking), "name" => "Checking" }
-    end
+    answer = JSON.parse(refused("entries", account_id: id(:hosting), unmatched: true))
+    assert_match "asset or a liability", answer["error"]
+    assert_includes answer["accounts"], { "id" => id(:checking), "name" => "Checking" }
   end
 
-  test "a reconciliation lists what was outstanding, and which one accepted it later" do
-    postings = accounts(:checking).postings.order(:id).to_h { [ it.id, 0 ] }.to_a
-    december = reconcile("2024-12-31", 59_800_00, postings: postings.first(2).to_h)
-    january = reconcile("2025-01-31", 59_800_00, postings: postings[2, 1].to_h)
+  test "reported balances record as the signed-in user, accept zero and negative amounts, and compute differences live" do
+    january = ask("record_reported_balance", account_id: id(:checking), date: "2024-01-31", reported_balance: "59800.00",
+      source: "First Harbor January", notes: "Check #104 for $100.00")["recorded"]
+    zero = ask("record_reported_balance", account_id: id(:savings), date: "2024-01-31", reported_balance: "0.00", source: "First Harbor savings",
+      answers: Answers.new(Book.all, users(:bookkeeper)))["recorded"]
+    negative = ask("record_reported_balance", account_id: id(:credit_card), date: "2024-01-31", reported_balance: "-25.00", source: "Card statement")["recorded"]
 
-    listed = ask("reconciliations", account_id: id(:checking))
-    assert_equal [ 2, [ december.id, january.id ] ], [ listed["matching_reconciliations"], listed["reconciliations"].pluck("id") ]
-    assert_equal [ id(:checking), "Checking", "2024-12-31", "59800.00", "59700.00", "100.00", "59000.00", 2, { "postings" => 2, "total" => "-700.00" } ],
-      listed["reconciliations"].first.values_at("account_id", "account", "date", "reported_balance", "accepted_balance", "difference", "book_balance", "postings", "outstanding")
+    assert_equal [ id(:checking), "Checking", "2024-01-31", "59800.00", "59700.00", "100.00", "First Harbor January", "Check #104 for $100.00", 0 ],
+      january.values_at("account_id", "account", "date", "reported_balance", "book_balance", "difference", "source", "notes", "version")
+    assert_equal [ "0.00", "0.00", "-25.00", "-25.00" ], [ *zero.values_at("reported_balance", "difference"), *negative.values_at("reported_balance", "difference") ]
+    assert_equal [ users(:owner), users(:bookkeeper) ], [ january, zero ].map { ReportedBalance.find(it["id"]).recorded_by }
+    assert_not_includes january.to_json, users(:owner).email_address
+    assert_empty january.keys & %w[ recorded_by recorded_by_id edited_at ]
 
-    response = ask("reconciliations", id: december.id, limit: 1)
-    assert_equal [ 2, 1 ], response.values_at("matching_postings", "next_offset")
-    assert_equal({ "id" => january.id, "date" => "2025-01-31" }, response["outstanding"].sole["accepted_in"])
-    assert_equal id(:checking), response["outstanding"].sole["posting"]["account_id"]
-    assert_not ask("reconciliations", id: december.id, offset: 1)["outstanding"].sole.key?("accepted_in")
+    page = ask("reported_balances", limit: 2)
+    assert_equal [ 3, 2 ], page.values_at("matching_reported_balances", "next_offset")
+    assert_equal [ january ], ask("reported_balances", account_id: id(:checking))["reported_balances"]
+    assert_equal [ january ], ask("reported_balances", id: january["id"])["reported_balances"]
+    assert_equal 0, ask("reported_balances", book_id: @rental)["matching_reported_balances"]
+
+    post "2024-01-20", checking: -50_00, hosting: 50_00
+    assert_equal [ "59650.00", "150.00" ], ask("reported_balances", id: january["id"])["reported_balances"].sole.values_at("book_balance", "difference")
+  end
+
+  test "a reported balance is corrected or deleted at the version it was read, and never across books" do
+    january = ask("record_reported_balance", account_id: id(:checking), date: "2024-01-31", reported_balance: "59700.00",
+      source: "First Harbor", notes: "Initial")["recorded"]
+
+    edited = ask("edit_reported_balance", id: january["id"], version: 0, date: "2024-03-31", reported_balance: "58900.00", source: "First Harbor March", notes: "")["edited"]
+    assert_equal [ 1, "2024-03-31", "58900.00", "58900.00", "0.00", "First Harbor March", false ],
+      [ *edited.values_at("version", "date", "reported_balance", "book_balance", "difference", "source"), edited.key?("notes") ]
+    assert edited["edited_at"]
+
+    stale = JSON.parse(refused("edit_reported_balance", id: january["id"], version: 0, source: "Stale"))
+    assert_match "at version 1, not 0", stale["error"]
+    assert_equal edited, stale["reported_balance"]
+    assert_match "No reported balance in this book", refused("edit_reported_balance", book_id: @rental, id: january["id"], version: 1, delete: true)
+    assert_match "delete alone", refused("edit_reported_balance", id: january["id"], version: 1, delete: true, notes: "Oops")
+    assert_match "delete alone", refused("edit_reported_balance", id: january["id"], version: 1)
+
+    assert_equal edited, ask("edit_reported_balance", id: january["id"], version: 1, delete: true)["deleted"]
+    assert_equal 0, ask("reported_balances")["matching_reported_balances"]
+  end
+
+  test "an edit that changes only the reported balance leaves source and notes as they were" do
+    january = ask("record_reported_balance", account_id: id(:checking), date: "2024-01-31", reported_balance: "59700.00",
+      source: "First Harbor", notes: "Initial")["recorded"]
+
+    edited = ask("edit_reported_balance", id: january["id"], version: 0, reported_balance: "59800.00")["edited"]
+    assert_equal [ "59800.00", "100.00", "First Harbor", "Initial", "2024-01-31" ],
+      edited.values_at("reported_balance", "difference", "source", "notes", "date")
+  end
+
+  test "deleting a reported balance with an outdated version is refused" do
+    january = ask("record_reported_balance", account_id: id(:checking), date: "2024-01-31", reported_balance: "59700.00", source: "First Harbor")["recorded"]
+    edited = ask("edit_reported_balance", id: january["id"], version: 0, source: "First Harbor January")["edited"]
+
+    stale = JSON.parse(refused("edit_reported_balance", id: january["id"], version: 0, delete: true))
+    assert_match "at version 1, not 0", stale["error"]
+    assert_equal edited, stale["reported_balance"]
+    assert_equal [ edited ], ask("reported_balances", id: january["id"])["reported_balances"]
+  end
+
+  test "mistakes in recording or editing a reported balance are explained, and duplicates show what's stored" do
+    january = ask("record_reported_balance", account_id: id(:checking), date: "2024-01-31", reported_balance: "59700.00", source: "January")["recorded"]
+    february = ask("record_reported_balance", account_id: id(:checking), date: "2024-02-29", reported_balance: "59700.00", source: "February")["recorded"]
+
+    duplicate = JSON.parse(refused("record_reported_balance", account_id: id(:checking), date: "2024-01-31", reported_balance: "0.00", source: "Again"))
+    assert_equal january, duplicate["existing"]
+    assert_match "edit_reported_balance", duplicate["help"]
+
+    collision = JSON.parse(refused("edit_reported_balance", id: february["id"], version: 0, date: "2024-01-31"))
+    assert_equal january, collision["existing"]
+
+    {
+      [ "record_reported_balance", { account_id: id(:rental_checking), date: "2024-01-31", reported_balance: "0.00", source: "Statement" } ] => "No account in this book",
+      [ "record_reported_balance", { account_id: id(:hosting), date: "2024-01-31", reported_balance: "0.00", source: "Statement" } ] => "asset or a liability",
+      [ "record_reported_balance", { account_id: id(:checking), date: "2024-03-31", reported_balance: "12.5", source: "Statement" } ] => "text with two decimals",
+      [ "record_reported_balance", { account_id: id(:checking), date: "2024-03-31", reported_balance: "+12.50", source: "Statement" } ] => "text with two decimals",
+      [ "record_reported_balance", { account_id: id(:checking), date: "2024-03-31", reported_balance: "0.00", source: " " } ] => "Source can't be blank"
+    }.each do |(tool, arguments), message|
+      assert_no_difference(-> { ReportedBalance.count }) { assert_match message, refused(tool, **arguments), arguments.to_s }
+    end
   end
 
   test "mistakes are explained before anything reaches the database" do
@@ -494,10 +549,6 @@ class McpToolsTest < ActiveSupport::TestCase
     def id(account) = accounts(account).id
 
     def feed(account, *entries) = FeedImport.new(accounts(account), source: "First Harbor", entries:).tap { assert it.save, it.problems.to_s }
-
-    def reconcile(date, reported_balance_cents, **chosen)
-      Reconciliation.new(account: accounts(:checking), date:, reported_balance_cents:, source: "First Harbor statement", recorded_by: "Test agent").tap { assert it.record(**chosen), it.errors.full_messages.to_s }
-    end
 
     def ask(tool, **) = JSON.parse(call(tool, **))
     def refused(tool, **) = call(tool, error: true, **)

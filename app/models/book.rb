@@ -3,7 +3,7 @@ class Book < ApplicationRecord
   has_many :journal_entries
   has_many :postings
   has_many :feed_entries
-  has_many :reconciliations, through: :accounts
+  has_many :reported_balances, through: :accounts
 
   normalizes :name, with: -> { it.strip }
   validates :name, presence: true, uniqueness: true

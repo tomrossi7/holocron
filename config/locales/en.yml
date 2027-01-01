@@ -36,5 +36,5 @@ en:
         external_id: "external_id"
   doorkeeper:
     scopes:
-      read: "Read every book in this Holocron: accounts, journal entries, statements, feed entries and reconciliations"
-      write: "Change every book in this Holocron: record journal entries in your name, correct or void the ones already there, add, match, correct or delete feed entries, and add, rename or delete accounts"
+      read: "Read every book in this Holocron: accounts, journal entries, statements, feed entries and reported balances"
+      write: "Change every book in this Holocron: record journal entries in your name, correct or void the ones already there, add, match, correct or delete feed entries, record, correct or delete reported balances, and add, rename or delete accounts"

@@ -1,5 +1,5 @@
 # Every tool reads and writes through these, so each answer has one shape. A book is only ever found among the books given,
-# and a journal entry is recorded or edited as the user given, never one the assistant names.
+# and a journal entry or reported balance is recorded or edited as the user given, never one the assistant names.
 class Answers
   class Error < StandardError
     attr_reader :details
@@ -49,29 +49,21 @@ class Answers
     }
   end
 
-  def entries(book_id:, from: nil, to: nil, account_id: nil, unmatched: false, unreconciled: false, reconciliation_id: nil, search: nil, id: nil, limit: 50, offset: 0)
+  def entries(book_id:, from: nil, to: nil, account_id: nil, unmatched: false, search: nil, id: nil, limit: 50, offset: 0)
     book = find_book(book_id)
     entries = id ? book.journal_entries.where(id:) : book.journal_entries.posted
     entries = entries.where(date: from..to) if from || to
     entries = entries.search(search) if search
 
-    raise Error.new("Give either unreconciled or reconciliation_id, not both") if unreconciled && reconciliation_id
-    raise Error.new("unmatched needs account_id, because most accounts have no feed") if unmatched && !account_id && !reconciliation_id
-    raise Error.new("unreconciled needs account_id, because most accounts have no statements") if unreconciled && !account_id
+    raise Error.new("unmatched needs account_id, because most accounts have no feed") if unmatched && !account_id
 
-    reconciliation = find_reconciliation(book, reconciliation_id, account_id:) if reconciliation_id
-    if account_id || reconciliation
-      account = reconciliation&.account || (unmatched || unreconciled ? account_others_report_on(book, account_id) : find_account(book, account_id))
-
-      postings = (reconciliation || account).postings
-      postings = postings.unreconciled if unreconciled
-      postings = postings.unmatched if unmatched
+    if account_id
+      account = unmatched ? account_others_report_on(book, account_id) : find_account(book, account_id)
+      postings = unmatched ? account.postings.unmatched : account.postings
       entries = entries.where(id: postings.select(:journal_entry_id))
       amounts = account.posting_totals(entries, postings:)
       totals = { account: { **reference(account), kind: account.kind, **amounts.transform_values { money(it) } } }
     end
-
-    totals[:reconciliation] = { id: reconciliation.id, version: reconciliation.lock_version } if reconciliation
 
     respond book, from:, to:, **totals.to_h, **paging(:matching_entries, entries, limit, offset),
       entries: page(entries, limit, offset).preload(postings: [ :account, :feed_entry ]).map { entry(it) }
@@ -118,15 +110,46 @@ class Answers
   end
 
   # One transaction, so every figure describes the same moment.
-  def reconciliations(book_id:, account_id: nil, id: nil, limit: 50, offset: 0)
+  def reported_balances(book_id:, account_id: nil, id: nil, limit: 50, offset: 0)
     book = find_book(book_id)
 
-    Reconciliation.transaction do
-      next outstanding(book, find_reconciliation(book, id, account_id:), limit, offset) if id
-
-      found = book.reconciliations
+    ReportedBalance.transaction do
+      found = book.reported_balances
       found = found.where(account: find_account(book, account_id)) if account_id
-      respond book, **paging(:matching_reconciliations, found, limit, offset), reconciliations: page(found, limit, offset).preload(:account).map { reconciliation(it) }
+      found = found.where(id:) if id
+      respond book, **paging(:matching_reported_balances, found, limit, offset),
+        reported_balances: page(found, limit, offset).preload(:account).map { reported_balance(it) }
+    end
+  end
+
+  # The transaction takes SQLite's write lock first, so an existing balance for that date is still there to show.
+  def record_reported_balance(book_id:, account_id:, date:, reported_balance:, source:, notes: nil)
+    book = find_book(book_id)
+
+    ReportedBalance.transaction do
+      reported = account_others_report_on(book, account_id).reported_balances.new(
+        date:, balance_cents: cents(reported_balance, signed: true), source:, notes:, recorded_by: @user)
+      raise Error.new("Nothing was recorded. #{reported.errors.full_messages.to_sentence}.", **date_taken(reported)) unless reported.save
+
+      respond book, recorded: reported_balance(reported)
+    end
+  end
+
+  def edit_reported_balance(book_id:, id:, version:, delete: false, **changes)
+    book = find_book(book_id)
+    raise Error.new("Send delete alone, or what to change: date, reported_balance, source or notes") unless delete ^ changes.any?
+    changes[:balance_cents] = cents(changes.delete(:reported_balance), signed: true) if changes.key?(:reported_balance)
+
+    ReportedBalance.transaction do
+      reported = find_reported_balance(book, id)
+      shown = reported_balance(reported)
+      raise Error.new("Nothing was changed. The reported balance is at version #{reported.lock_version}, not #{version}.", reported_balance: shown,
+        help: "It changed after you read it, or your own request already succeeded. If it still needs changing, send version #{reported.lock_version}.") unless reported.lock_version == version
+
+      next respond(book, deleted: shown) if delete && reported.destroy!
+      next respond(book, edited: reported_balance(reported)) if reported.update(changes)
+
+      raise Error.new("Nothing was changed. #{reported.errors.full_messages.to_sentence}.", reported_balance: shown, **date_taken(reported))
     end
   end
 
@@ -229,7 +252,7 @@ class Answers
         next respond(book, deleted: shown) if account.destroy
 
         raise Error.new("Nothing was deleted. #{account.errors.full_messages.to_sentence}.", account: shown, help: IN_USE,
-          used_by: { postings: account.postings.count, feed_entries: account.feed_entries.count, reconciliations: account.reconciliations.count },
+          used_by: { postings: account.postings.count, feed_entries: account.feed_entries.count, reported_balances: account.reported_balances.count },
           voided_entries: book.journal_entries.where(voided: true, id: account.postings.select(:journal_entry_id)).ids.sort.presence)
       end
       next respond(book, renamed: { **shown, name: account.name, renamed_from: shown[:name] }) if account.update(name:)
@@ -268,11 +291,8 @@ class Answers
       book.accounts.find_by(id:) || raise(Error.new("No account in this book has the id #{id}. accounts lists them"))
     end
 
-    def find_reconciliation(book, id, account_id: nil)
-      reconciliation = book.reconciliations.find_by(id:) || raise(Error.new("No reconciliation in this book has the id #{id}"))
-      return reconciliation if account_id.nil? || account_id == reconciliation.account_id
-
-      raise Error.new("Reconciliation #{id} is for account #{reconciliation.account_id}, #{reconciliation.account.name}")
+    def find_reported_balance(book, id)
+      book.reported_balances.find_by(id:) || raise(Error.new("No reported balance in this book has the id #{id}"))
     end
 
     def find_feed_entry(book, id) = book.feed_entries.find_by(id:) || raise(Error.new("No feed entry in this book has the id #{id}"))
@@ -333,14 +353,19 @@ class Answers
         posting_id: entry.posting_id, entry_id: entry.posting&.journal_entry_id, metadata: (entry.metadata if metadata) }.compact
     end
 
-    def reconciliation(reconciliation)
-      accepted = reconciliation.accepted_balance
-      { id: reconciliation.id, version: reconciliation.lock_version, account_id: reconciliation.account_id, account: reconciliation.account.name, date: reconciliation.date, reported_balance: money(reconciliation.reported_balance_cents),
-        source: reconciliation.source, recorded_by: reconciliation.recorded_by, recorded_at: reconciliation.created_at,
-        changed_at: (reconciliation.updated_at if reconciliation.updated_at != reconciliation.created_at),
-        postings: reconciliation.postings.count, accepted_balance: money(accepted), difference: money(reconciliation.difference(accepted:)),
-        book_balance: money(reconciliation.account.balance(reconciliation.date)),
-        outstanding: { postings: reconciliation.outstanding.count, total: money(reconciliation.outstanding_balance) } }.compact
+    def reported_balance(reported)
+      book_balance = reported.book_balance
+      { id: reported.id, version: reported.lock_version, account_id: reported.account_id, account: reported.account.name, date: reported.date,
+        reported_balance: money(reported.balance_cents), book_balance: money(book_balance), difference: money(reported.difference(book: book_balance)),
+        source: reported.source, notes: reported.notes, recorded_at: reported.created_at,
+        edited_at: (reported.updated_at if reported.updated_at != reported.created_at) }.compact
+    end
+
+    def date_taken(reported)
+      return {} unless reported.errors.of_kind?(:date, :taken)
+
+      { existing: reported_balance(reported.account.reported_balances.find_by!(date: reported.date)),
+        help: "To correct or delete it, use edit_reported_balance." }
     end
 
     def reference(record) = { id: record.id, name: record.name }
@@ -356,11 +381,11 @@ class Answers
 
     def money(cents) = format("%.2f", cents / 100r)
 
-    def cents(amount, **details)
-      cents = amount[/\A\d{1,13}\.\d\d\z/]&.delete(".")&.to_i if amount.is_a?(String)
-      raise Error.new("Amounts are positive text with two decimals, such as \"1250.00\"", **details) unless cents&.positive?
+    def cents(amount, signed: false, **details)
+      cents = amount[/\A-?\d{1,13}\.\d\d\z/]&.delete(".")&.to_i if amount.is_a?(String)
+      return cents if cents && (signed || cents.positive?)
 
-      cents
+      raise Error.new("Amounts are #{"positive " unless signed}text with two decimals, such as \"1250.00\"", **details)
     end
 
     def ids(value)
@@ -419,17 +444,7 @@ class Answers
     def posting(posting)
       side = posting.amount_cents.negative? ? :credit : :debit
       { id: posting.id, account_id: posting.account_id, account: posting.account.name, side => money(posting.amount_cents.abs), description: posting.description,
-        feed_entry_id: posting.feed_entry&.id, reconciliation_id: posting.reconciliation_id }.compact
-    end
-
-    def outstanding(book, reconciliation, limit, offset)
-      postings = reconciliation.outstanding
-      respond book, reconciliation: reconciliation(reconciliation), **paging(:matching_postings, postings, limit, offset),
-        outstanding: postings.preload(:journal_entry, :reconciliation, :feed_entry, :account).order("journal_entries.date", :id).limit(limit).offset(offset).map { |posting|
-          entry = posting.journal_entry
-          { entry_id: entry.id, version: entry.lock_version, date: entry.date, description: entry.description, posting: posting(posting).except(:reconciliation_id),
-            accepted_in: (posting.reconciliation.slice(:id, :date) if posting.reconciliation) }.compact
-        }
+        feed_entry_id: posting.feed_entry&.id }.compact
     end
 
     def amounts(accounts)

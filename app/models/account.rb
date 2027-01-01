@@ -3,12 +3,12 @@ class Account < ApplicationRecord
   # A voided entry's postings count, because it can be brought back.
   has_many :postings, dependent: :restrict_with_error
   has_many :feed_entries, dependent: :restrict_with_error
-  has_many :reconciliations, dependent: :restrict_with_error
+  has_many :reported_balances, dependent: :restrict_with_error
 
   enum :kind, %w[ asset liability equity revenue expense ].index_by(&:itself), validate: true
   attr_readonly :kind, :book_id
 
-  # Banks, card companies and other outsiders report on these, so only these have feeds and reconciliations.
+  # Banks, card companies and other outsiders report on these, so only these have feeds and reported balances.
   scope :externally_reported, -> { asset.or(liability) }
 
   normalizes :name, with: -> { it.squish }

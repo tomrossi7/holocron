@@ -23,6 +23,8 @@ module McpTools
   SEARCH = { type: "string", maxLength: 200, description: "Only those whose description or notes contain this text. It doesn't look in account names. It ignores case, except in accented letters." }
   LIMIT = { type: "integer", minimum: 1, maximum: 200, default: 50, description: "How many to return." }
   AMOUNT = { type: "string", description: "A positive amount as text with two decimals, such as \"1250.00\"." }
+  SIGNED_AMOUNT = { type: "string", description: "The balance the source reported, as text with two decimals, such as \"1250.00\", \"0.00\" or \"-25.00\". " \
+    "Positive on the account's normal side: a loan or card balance owed is positive, an overdrawn bank account or overpaid card is negative." }
   OFFSET = { type: "integer", minimum: 0, maximum: 999_999_999, default: 0, description: "How many to skip. When an answer's next_offset isn't null, pass it here for the next page." }
 
   POSTING = { account_id: ACCOUNT_ID, debit: AMOUNT, credit: AMOUNT, description: { type: "string", description: "Optional. What this line is, when the entry's description doesn't say." } }
@@ -103,7 +105,7 @@ module McpTools
       book_id: BOOK_ID, as_of: AS_OF),
 
     tool("entries", "Journal entries", "Journal entries with all their postings, oldest first. matching_entries counts every one found, not just this page. " \
-      "A posting matched to a feed entry has a feed_entry_id, and one accepted in a reconciliation has a reconciliation_id. " \
+      "A posting matched to a feed entry has a feed_entry_id. " \
       "Voided entries appear only when asked for by id, marked voided, and never count in totals. #{STRANGERS}",
       book_id: BOOK_ID, from: FROM, to: TO,
       account_id: ACCOUNT_ID.merge(description: "Only entries with a posting in this account. Also gives the account's total debits, " \
@@ -111,9 +113,6 @@ module McpTools
       unmatched: { type: "boolean", description: "With account_id, only the entries whose posting in that account isn't matched to a feed entry. The totals then count only those postings. " \
         "The account must be an asset or a liability, because that's what banks and other sources report on. An unmatched posting isn't always a problem: " \
         "opening balances, reversals, adjustments and anything from before the feed began have nothing to match." },
-      unreconciled: { type: "boolean", description: "With account_id, only the entries whose posting in that account isn't in a reconciliation. The totals then count only those postings. " \
-        "The account must be an asset or a liability, as for unmatched." },
-      reconciliation_id: { type: "integer", description: "Only the entries with a posting accepted in this reconciliation: an id from reconciliations. The totals then count only those postings." },
       search: SEARCH,
       id: { type: "integer", description: "Only the entry with this id, even if it's voided." },
       limit: LIMIT, offset: OFFSET),
@@ -136,14 +135,13 @@ module McpTools
       metadata: { type: "boolean", description: "Include each one's metadata: whatever else the source gave, such as the original line." },
       limit: LIMIT, offset: OFFSET),
 
-    tool("reconciliations", "Reconciliations", "Each statement balance recorded for an account, what was accepted as cleared by then, and the difference, oldest first. " \
-      "difference is the reported balance less everything accepted by that date, including in earlier reconciliations, and 0.00 means it's reconciled. " \
-      "That says the balances agree, not that nothing is missing or wrong: mistakes can offset each other. " \
-      "Being accepted by a date doesn't say when something cleared, only that whoever recorded it judged that it had by then. " \
-      "For a date without a reconciliation, the books can't say what was outstanding.",
-      book_id: BOOK_ID, account_id: ACCOUNT_ID.merge(description: "Only this account's reconciliations."),
-      id: { type: "integer", description: "Only this reconciliation, with the postings that were outstanding, a page at a time: those not accepted by its date, as the books stand now. " \
-        "accepted_in names the later reconciliation that accepted one." },
+    tool("reported_balances", "Reported balances", "Each balance an outside source reported for an asset or liability account on a date, oldest first, " \
+      "with book_balance at the end of that date and difference (reported_balance minus book_balance) as the books stand now. " \
+      "Read earlier reported balances before reconciling a new period. Check whether the outstanding items in their notes have cleared and whether the notes still explain the current differences. " \
+      "A difference of 0.00 isn't proof that the books are right: two mistakes can cancel out, so compare transactions line by line when you have a statement or feed. " \
+      "matching_reported_balances counts every one found, not just this page. #{AMOUNTS} #{STRANGERS}",
+      book_id: BOOK_ID, account_id: ACCOUNT_ID.merge(description: "Only this account's reported balances."),
+      id: { type: "integer", description: "Only the reported balance with this id." },
       limit: LIMIT, offset: OFFSET)
   ], "write" => [
     tool("import", "Add feed entries", "Add what one source reported about one asset or liability account, all of it or nothing. " \
@@ -191,10 +189,9 @@ module McpTools
       "If you don't know whether an edit succeeded, look at the entry: entries finds it by id. " \
       "Earlier values aren't kept, so if a reader will need to know what changed or why, say so in notes. Holocron stores the person who connected you as who last edited it. " \
       "source, external_id and source_record say where the entry came from, and can't be edited. " \
-      "A posting that's matched to a feed entry has a feed_entry_id, and one accepted in a reconciliation has a reconciliation_id. Either keeps its id, account and amount, " \
-      "and its entry can't be voided. An entry with a posting in a reconciliation also can't be dated after that reconciliation's date. " \
-      "Everything else can be corrected as it is: the entry's other postings, description, notes and a date up to the reconciliation's. Changing such a posting itself, or voiding its entry, " \
-      "means undoing the match first, with unmatch, or detaching it from the reconciliation, which these tools can't do, so tell the person. " \
+      "A posting that's matched to a feed entry has a feed_entry_id. It keeps its id, account and amount, and its entry can't be voided. " \
+      "Everything else can be corrected as it is: the entry's other postings, description, notes and date. Changing a matched posting itself, or voiding its entry, " \
+      "means undoing the match first, with unmatch. " \
       "An edit changes past statements that include the entry. If one has already been given to someone, say so. #{STRANGERS}",
       required: %w[ book_id id version ], annotations: CHANGES,
       book_id: BOOK_ID, id: { type: "integer", description: "The entry's id, as entries or post gave it." },
@@ -247,11 +244,41 @@ module McpTools
       "A rename changes the label on everything the account has ever held, in every statement for every period. So rename only to fix or sharpen the label, " \
       "as from \"Hostng\" to \"Hosting\", or \"Fees\" to \"Bank fees\" when bank fees are all it holds. Never rename an account to make it mean something else or to reuse it: " \
       "its past entries would be relabelled as something they weren't. For that, add an account, and use edit to move the entries that belong in it. " \
-      "Delete is for an account made by mistake: the wrong kind, a duplicate, the wrong book. It's refused while a posting, feed entry or reconciliation uses the account, " \
+      "Delete is for an account made by mistake: the wrong kind, a duplicate, the wrong book. It's refused while a posting, feed entry or reported balance uses the account, " \
       "even a posting in a voided entry, and the refusal says what uses it. An account's kind can't change: delete it and add it again, which works only while nothing uses it. " \
       "The answer gives the account as it now reads. Tell the person what you renamed or deleted.",
       required: %w[ book_id id ], annotations: CHANGES,
       book_id: BOOK_ID, id: ACCOUNT_ID, name: ACCOUNT_NAME.merge(description: "The new name. #{ACCOUNT_NAME[:description]}"),
+      delete: { type: "boolean" }),
+
+    tool("record_reported_balance", "Record a reported balance", "Record the balance an outside source reported for an asset or liability account on a date, once per account and date. " \
+      "Holocron stores the person who connected you as who recorded it, and answers with book_balance and difference (reported_balance minus book_balance) as the books stand now. " \
+      "Take the date and reported_balance from what the bank, card issuer or lender itself reported, such as a statement, portal or letter, never from the books or other bookkeeping software. " \
+      "When you have a statement or feed with transactions, compare them line by line against the books: a difference of 0.00 isn't proof, because two mistakes can cancel out. " \
+      "When only a balance is available, such as for a loan, recording the balance alone is enough. " \
+      "Fix mistakes you can prove in the entries that have them, and never post an entry to force a balance to agree. " \
+      "In notes, name each outstanding item, its amount and its entry's id, and anything still unexplained, so someone else can pick up next month. " \
+      "Tell the person in everyday words whether the books agree and what doesn't, such as an uncleared check or a missing fee, not \"a difference of 40.00\". " \
+      "To correct or delete one that's already recorded, use edit_reported_balance. #{AMOUNTS} #{STRANGERS}",
+      required: %w[ book_id account_id date reported_balance source ], annotations: ADDS,
+      book_id: BOOK_ID, account_id: ACCOUNT_ID,
+      date: DATE.merge(description: "The statement or balance date as the source gives it, YYYY-MM-DD."),
+      reported_balance: SIGNED_AMOUNT,
+      source: { type: "string", description: "What statement or report the balance came from, such as \"First Harbor checking 1234 statement, January 2026\"." },
+      notes: { type: "string", description: "Explain any difference: each outstanding item with its amount and entry id, and anything still unexplained." }),
+
+    tool("edit_reported_balance", "Correct or delete a reported balance", "Correct or delete one stored reported balance. " \
+      "Send its id and version, and only what should change: any of date, reported_balance, source and notes. Whatever you leave out stays as it is. " \
+      "Or send delete: true and no changes, for one that shouldn't be stored. The account can't change: delete it and record it again. " \
+      "If it has changed since the version you send, it's refused and you get it as it now reads. Earlier values aren't kept. " \
+      "The answer gives back the current book_balance and difference.",
+      required: %w[ book_id id version ], annotations: CHANGES,
+      book_id: BOOK_ID, id: { type: "integer", description: "The reported balance's id, as reported_balances or record_reported_balance gave it." },
+      version: { type: "integer", description: "The reported balance's version when you read it. It changes when the stored values change." },
+      date: DATE.merge(description: "The corrected date, YYYY-MM-DD."),
+      reported_balance: SIGNED_AMOUNT,
+      source: { type: "string", description: "The corrected source." },
+      notes: { type: "string", description: "Replaces the old notes, so repeat what should stay. Send an empty string to clear them." },
       delete: { type: "boolean" })
   ] }
 

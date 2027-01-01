@@ -25,7 +25,7 @@ class JournalEntry < ApplicationRecord
 
   with_options on: :update do
     validates :edited_by, presence: true
-    validate :every_edit_names_its_editor, :reconciliations_still_hold, :matches_still_hold
+    validate :every_edit_names_its_editor, :matches_still_hold
   end
 
   scope :posted, -> { where(voided: false) }
@@ -87,16 +87,6 @@ class JournalEntry < ApplicationRecord
       kept = postings.reject(&:marked_for_destruction?)
       errors.add(:postings, "must number at least two") if kept.size < 2
       errors.add(:postings, "must balance") unless kept.sum { it.amount_cents.to_i }.zero?
-    end
-
-    # Finds postings by entry, because attaching one doesn't change its entry's version, and not every one
-    # has to be loaded.
-    def reconciliations_still_hold
-      Posting.where(journal_entry: self).where.associated(:reconciliation).preload(:reconciliation).each do |attached|
-        reconciliation = attached.reconciliation
-        errors.add(:base, "Posting #{attached.id} is in reconciliation #{reconciliation.id}, so keep its id, account and amount, or detach it first") if posting_altered?(attached.id)
-        errors.add(:date, "can't be after #{reconciliation.date}, because posting #{attached.id} is in reconciliation #{reconciliation.id}. Detach it first") if date&.after?(reconciliation.date)
-      end
     end
 
     def every_edit_names_its_editor
