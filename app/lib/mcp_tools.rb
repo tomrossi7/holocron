@@ -23,8 +23,7 @@ module McpTools
   SEARCH = { type: "string", maxLength: 200, description: "Only those whose description or notes contain this text. It doesn't look in account names. It ignores case, except in accented letters." }
   LIMIT = { type: "integer", minimum: 1, maximum: 200, default: 50, description: "How many to return." }
   AMOUNT = { type: "string", description: "A positive amount as text with two decimals, such as \"1250.00\"." }
-  SIGNED_AMOUNT = { type: "string", description: "The balance the source reported, as text with two decimals, such as \"1250.00\", \"0.00\" or \"-25.00\". " \
-    "Positive on the account's normal side: a loan or card balance owed is positive, an overdrawn bank account or overpaid card is negative." }
+  SIGNED_AMOUNT = { type: "string", description: "Text with two decimals, such as \"1250.00\" or \"-25.00\". What's owed on a loan or card is positive, and an overdrawn bank account is negative." }
   OFFSET = { type: "integer", minimum: 0, maximum: 999_999_999, default: 0, description: "How many to skip. When an answer's next_offset isn't null, pass it here for the next page." }
 
   POSTING = { account_id: ACCOUNT_ID, debit: AMOUNT, credit: AMOUNT, description: { type: "string", description: "Optional. What this line is, when the entry's description doesn't say." } }
@@ -135,13 +134,11 @@ module McpTools
       metadata: { type: "boolean", description: "Include each one's metadata: whatever else the source gave, such as the original line." },
       limit: LIMIT, offset: OFFSET),
 
-    tool("reported_balances", "Reported balances", "Each balance an outside source reported for an asset or liability account on a date, oldest first, " \
+    tool("reported_balances", "Reported balances", "Each balance a bank or other source reported for an asset or liability account on a date, oldest first, " \
       "with book_balance at the end of that date and difference (reported_balance minus book_balance) as the books stand now. " \
-      "Read earlier reported balances before reconciling a new period. Check whether the outstanding items in their notes have cleared and whether the notes still explain the current differences. " \
-      "A difference of 0.00 isn't proof that the books are right: two mistakes can cancel out, so compare transactions line by line when you have a statement or feed. " \
-      "matching_reported_balances counts every one found, not just this page. #{AMOUNTS} #{STRANGERS}",
-      book_id: BOOK_ID, account_id: ACCOUNT_ID.merge(description: "Only this account's reported balances."),
-      id: { type: "integer", description: "Only the reported balance with this id." },
+      "Read them before reconciling a new period: their notes say what was outstanding. #{AMOUNTS} #{STRANGERS}",
+      book_id: BOOK_ID, account_id: ACCOUNT_ID.merge(description: "Only this account's."),
+      id: { type: "integer", description: "Only this one." },
       limit: LIMIT, offset: OFFSET)
   ], "write" => [
     tool("import", "Add feed entries", "Add what one source reported about one asset or liability account, all of it or nothing. " \
@@ -251,34 +248,23 @@ module McpTools
       book_id: BOOK_ID, id: ACCOUNT_ID, name: ACCOUNT_NAME.merge(description: "The new name. #{ACCOUNT_NAME[:description]}"),
       delete: { type: "boolean" }),
 
-    tool("record_reported_balance", "Record a reported balance", "Record the balance an outside source reported for an asset or liability account on a date, once per account and date. " \
-      "Holocron stores the person who connected you as who recorded it, and answers with book_balance and difference (reported_balance minus book_balance) as the books stand now. " \
-      "Take the date and reported_balance from what the bank, card issuer or lender itself reported, such as a statement, portal or letter, never from the books or other bookkeeping software. " \
-      "When you have a statement or feed with transactions, compare them line by line against the books: a difference of 0.00 isn't proof, because two mistakes can cancel out. " \
-      "When only a balance is available, such as for a loan, recording the balance alone is enough. " \
-      "Fix mistakes you can prove in the entries that have them, and never post an entry to force a balance to agree. " \
-      "In notes, name each outstanding item, its amount and its entry's id, and anything still unexplained, so someone else can pick up next month. " \
-      "Tell the person in everyday words whether the books agree and what doesn't, such as an uncleared check or a missing fee, not \"a difference of 40.00\". " \
-      "To correct or delete one that's already recorded, use edit_reported_balance. #{AMOUNTS} #{STRANGERS}",
+    tool("record_reported_balance", "Record a reported balance", "Record the balance a bank, card issuer or lender reported for an asset or liability account on a date, once per account and date. " \
+      "Take the balance and date from their own statement, portal or letter, never from the books or other software. " \
+      "The answer gives book_balance and difference as the books stand now. A difference of 0.00 isn't proof: when you have their transactions, compare them with the books line by line. " \
+      "Never post an entry to force a balance to agree.",
       required: %w[ book_id account_id date reported_balance source ], annotations: ADDS,
-      book_id: BOOK_ID, account_id: ACCOUNT_ID,
-      date: DATE.merge(description: "The statement or balance date as the source gives it, YYYY-MM-DD."),
-      reported_balance: SIGNED_AMOUNT,
-      source: { type: "string", description: "What statement or report the balance came from, such as \"First Harbor checking 1234 statement, January 2026\"." },
-      notes: { type: "string", description: "Explain any difference: each outstanding item with its amount and entry id, and anything still unexplained." }),
+      book_id: BOOK_ID, account_id: ACCOUNT_ID, date: DATE, reported_balance: SIGNED_AMOUNT,
+      source: { type: "string", description: "Where it came from, such as \"First Harbor checking statement, January 2026\"." },
+      notes: { type: "string", description: "Explains any difference for whoever reconciles next: each outstanding item with its amount and entry id, and anything unexplained." }),
 
-    tool("edit_reported_balance", "Correct or delete a reported balance", "Correct or delete one stored reported balance. " \
-      "Send its id and version, and only what should change: any of date, reported_balance, source and notes. Whatever you leave out stays as it is. " \
-      "Or send delete: true and no changes, for one that shouldn't be stored. The account can't change: delete it and record it again. " \
-      "If it has changed since the version you send, it's refused and you get it as it now reads. Earlier values aren't kept. " \
-      "The answer gives back the current book_balance and difference.",
+    tool("edit_reported_balance", "Correct or delete a reported balance", "Correct or delete a reported balance. " \
+      "Send its id and version, and only what should change, or delete: true alone. " \
+      "It's refused if it has changed since that version, and you get it as it now reads. Earlier values aren't kept.",
       required: %w[ book_id id version ], annotations: CHANGES,
-      book_id: BOOK_ID, id: { type: "integer", description: "The reported balance's id, as reported_balances or record_reported_balance gave it." },
-      version: { type: "integer", description: "The reported balance's version when you read it. It changes when the stored values change." },
-      date: DATE.merge(description: "The corrected date, YYYY-MM-DD."),
-      reported_balance: SIGNED_AMOUNT,
-      source: { type: "string", description: "The corrected source." },
-      notes: { type: "string", description: "Replaces the old notes, so repeat what should stay. Send an empty string to clear them." },
+      book_id: BOOK_ID, id: { type: "integer", description: "As reported_balances gave it." },
+      version: { type: "integer", description: "Its version when you read it, so you can't overwrite a change you haven't seen." },
+      date: DATE, reported_balance: SIGNED_AMOUNT, source: { type: "string" },
+      notes: { type: "string", description: "Replaces the old notes, so repeat what should stay. An empty string clears them." },
       delete: { type: "boolean" })
   ] }
 
